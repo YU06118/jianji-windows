@@ -79,21 +79,15 @@
 
   /* ================= 外观（主题 + 深浅模式） ================= */
   function applyAppearance() {
-    document.body.className = store.modeClass() + ' ' + store.themeClass()
-    /* Windows 原生窗口标题栏跟随深浅色（Tauri v2 setTheme；失败静默） */
+    document.body.className = store.themeClass()
+    document.body.classList.add('mode-dark')
     try {
       if (IN_TAURI && window.__TAURI__ && window.__TAURI__.window) {
-        const p = window.__TAURI__.window.getCurrentWindow().setTheme(document.body.classList.contains('mode-dark') ? 'dark' : 'light')
+        const p = window.__TAURI__.window.getCurrentWindow().setTheme('dark')
         if (p && p.catch) p.catch(function () { })
       }
     } catch (e) { /* 非 Tauri 环境忽略 */ }
   }
-  /* 跟随系统时监听系统主题变化（与小程序 wx.onThemeChange 单向驱动一致） */
-  try {
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-      if (store.getAppearance() === 'system') applyAppearance()
-    })
-  } catch (e) { /* 旧内核无 addEventListener */ }
 
   /* ================= 页面路由（替代 tabBar + navigateTo） ================= */
   let curPage = 'index'
@@ -1101,13 +1095,11 @@
   function renderSettings() {
     const s = store.getSettings()
     $('set-appearance').innerHTML = store.appearanceList().map(a =>
-      '<button class="seg-a ' + (a.key === store.getAppearance() ? 'on' : '') + '" data-v="' + a.key + '">' + a.name + '</button>'
+      '<button class="seg-a ' + (a.key === 'dark' ? 'on' : '') + '" data-v="' + a.key + '">' + (a.key === 'dark' ? '深色（固定）' : a.name) + '</button>'
     ).join('')
     $('set-appearance').querySelectorAll('.seg-a').forEach(b => {
       b.onclick = async () => {
-        await store.setAppearance(b.dataset.v)
-        applyAppearance()
-        renderSettings()
+        toast('外观已固定为深色')
       }
     })
     const themes = store.themeList()

@@ -1,4 +1,4 @@
-/* mp-core.js —— 小程序核心逻辑移植层（utils/* 四件套 + store 数据层适配器）
+﻿/* mp-core.js —— 小程序核心逻辑移植层（utils/* 四件套 + store 数据层适配器）
  * ----------------------------------------------------------------------------
  * 移植来源（jianji-miniprogram main @264ede1）：
  *   utils/money.js · utils/date.js · utils/categories.js · utils/safe.js · utils/store.js
@@ -516,7 +516,7 @@
 
   const THEMES = ['pink', 'lilac', 'blue', 'matcha']
   const THEME_NAMES = { pink: '系统蓝', lilac: '紫罗兰', blue: '青蓝', matcha: '森绿' }
-  /* 与 app.wxss .t-xxx 的 --accent-solid（浅色档）逐一对齐，图表柱色用 */
+  /* 与 app.wxss .t-xxx 的 --accent-solid逐一对齐，图表柱色用 */
   const THEME_NAV = { pink: '#0078D4', lilac: '#6B4EFF', blue: '#00809D', matcha: '#0E7C3A' }
 
   const store = {
@@ -715,15 +715,14 @@
       return ['dark', 'light', 'system'].indexOf(a) >= 0 ? a : 'dark'
     },
     systemIsDark() {
-      try { return window.matchMedia('(prefers-color-scheme: dark)').matches } catch (e) { return false }
+      return true
     },
     isDark() {
-      const a = store.getAppearance()
-      return a === 'dark' || (a === 'system' && store.systemIsDark())
+      return true
     },
-    modeClass() { return store.isDark() ? 'mode-dark' : 'mode-light' },
+    modeClass() { return 'mode-dark' },
     appearanceList() {
-      return [{ key: 'dark', name: '深色' }, { key: 'light', name: '浅色' }, { key: 'system', name: '跟随系统' }]
+      return [{ key: 'dark', name: '深色（固定）' }]
     },
 
     /* ---- 攒钱目标 ---- */
