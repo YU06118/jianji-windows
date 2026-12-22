@@ -560,32 +560,214 @@ function materializeDueRecurring(rules, existingIds, todayISO) {
   return out
 }
 
-/** 年度报表：收支、结余、储蓄率、月度序列、分类排行（records 为 v3 记录） */
-function annualReport(records, year) {
+// ---------- 统计补全：环比 / 日均 / 日历热力（stats.service.ts 同口径，v3 记录） ----------
+
+function todayDate() { return new Date().toISOString().slice(0, 10) }
+
+function monthRecordsV3(records, month) {
+  return (records || []).filter(function (r) { return !r.isDeleted && monthKey(r.date) === month })
+}
+function monthExpenseCents(records, month) {
+  return monthRecordsV3(records, month).reduce(function (s, r) { return s + r.amountInCents }, 0)
+}
+
+/** 支出环比：上月为 0 时 percent = null */
+function compareMonth(records, month, todayISO) {
+  var previousMonth = shiftMonth(month, -1)
+  var currentExpenseInCents = monthExpenseCents(records, month)
+  var previousExpenseInCents = monthExpenseCents(records, previousMonth)
+  var deltaInCents = currentExpenseInCents - previousExpenseInCents
+  return {
+    month: month,
+    previousMonth: previousMonth,
+    currentExpenseInCents: currentExpenseInCents,
+    previousExpenseInCents: previousExpenseInCents,
+    deltaInCents: deltaInCents,
+    percent: previousExpenseInCents > 0 ? deltaInCents / previousExpenseInCents : null
+  }
+}
+
+/** 日均支出：当月按已过天数、历史月按整月、未来月 0 */
+function dailyAverageExpense(records, month, todayISO) {
+  var today = todayISO || todayDate()
+  var todayMonth = today.slice(0, 7)
+  var divisor = 0
+  if (month === todayMonth) divisor = Number(today.slice(8, 10))
+  else if (month < todayMonth) divisor = daysInMonth(Number(month.slice(0, 4)), Number(month.slice(5, 7)))
+  var total = monthExpenseCents(records, month)
+  if (divisor <= 0 || total <= 0) return 0
+  return Math.round(total / divisor)
+}
+
+/** 当月每日收支汇总 */
+function monthDailyTotals(records, month) {
+  var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7))
+  var totalDays = daysInMonth(y, m)
+  var totals = []
+  for (var day = 1; day <= totalDays; day++) {
+    var date = month + '-' + String(day).padStart(2, '0')
+    totals.push({ date: date, day: day, expenseInCents: 0, incomeInCents: 0, count: 0 })
+  }
+  var index = new Map(totals.map(function (t) { return [t.date, t] }))
+  monthRecordsV3(records, month).forEach(function (r) {
+    var bucket = index.get(r.date)
+    if (!bucket) return
+    bucket.count += 1
+    if (r.type === 'expense') bucket.expenseInCents += r.amountInCents
+    else bucket.incomeInCents += r.amountInCents
+  })
+  return totals
+}
+
+/** 日历单元格：周一为首列，按当月最大支出分 0–4 级，空白补齐到 7 列 */
+function buildCalendarCells(month, totals) {
+  var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7))
+  var totalDays = daysInMonth(y, m)
+  var firstWeekday = new Date(y, m - 1, 1).getDay()
+  var offset = (firstWeekday + 6) % 7
+  var totalMap = new Map(totals.map(function (t) { return [t.date, t] }))
+  var maxExpense = totals.reduce(function (max, t) { return Math.max(max, t.expenseInCents) }, 0)
+  var cells = []
+  var i
+  for (i = 0; i < offset; i++) cells.push({ date: '', day: 0, expenseInCents: 0, level: 0 })
+  for (var day = 1; day <= totalDays; day++) {
+    var date = month + '-' + String(day).padStart(2, '0')
+    var amount = totalMap.get(date) ? totalMap.get(date).expenseInCents : 0
+    var level = 0
+    if (amount > 0 && maxExpense > 0) level = Math.min(4, Math.max(1, Math.ceil(amount / maxExpense * 4)))
+    cells.push({ date: date, day: day, expenseInCents: amount, level: level })
+  }
+  while (cells.length % 7 !== 0) cells.push({ date: '', day: 0, expenseInCents: 0, level: 0 })
+  return cells
+}
+
+// ---------- 预算助手：沿用上月预算（budget.service.ts 同口径） ----------
+
+/**
+ * 从上月预算复制到目标月：跳过本月已有的分类与失效（删除/非支出根分类）分类。
+ * 返回 { copied: [{month, accountId, amountInCents}], skipped }。
+ */
+function copyBudgetsFromPreviousMonth(prevBudgets, targetBudgets, accounts, targetMonth) {
+  var activeAccountIds = new Set(
+    (accounts || []).filter(function (a) { return a.type === 'expense' && !a.parentId && !a.isDeleted }).map(function (a) { return a._id })
+  )
+  var occupied = new Set()
+  ;(targetBudgets || []).forEach(function (b) {
+    if (b.month === targetMonth && !b.isDeleted) occupied.add(b.accountId || '__total__')
+  })
+  var copied = []
+  var skipped = 0
+  ;(prevBudgets || []).forEach(function (b) {
+    if (b.month !== shiftMonth(targetMonth, -1)) return
+    var key = b.accountId || '__total__'
+    var accountOk = b.accountId === null || b.accountId === '' || activeAccountIds.has(b.accountId)
+    if (b.isDeleted || !accountOk || occupied.has(key)) { skipped += 1; return }
+    copied.push({ month: targetMonth, accountId: b.accountId || null, amountInCents: safeInt(b.amountInCents) })
+    occupied.add(key)
+  })
+  return { copied: copied, skipped: skipped }
+}
+
+/** 周期记录确定性 id：rec-rc-<ruleId>-<YYYY-MM> */
+function recurringRecordId(ruleId, month) { return 'rec-rc-' + ruleId + '-' + month }
+
+/** 周期规则校验（recurring.service.ts 同口径）：返回 { valid, errors } */
+function validateRecurringRule(rule) {
+  var p = rule || {}
+  var errors = []
+  if (p.type !== 'income' && p.type !== 'expense') errors.push('类型非法')
+  if (!Number.isSafeInteger(p.amountInCents) || p.amountInCents < 0) errors.push('金额必须为非负整数分')
+  if (!Number.isInteger(p.dayOfMonth) || p.dayOfMonth < 1 || p.dayOfMonth > 31) errors.push('记账日必须为 1–31')
+  if (!isMonthKey(p.startMonth)) errors.push('开始月非法')
+  if (p.endMonth && (!isMonthKey(p.endMonth) || p.endMonth < p.startMonth)) errors.push('结束月不能早于开始月')
+  return { valid: errors.length === 0, errors: errors }
+}
+
+/** 复制一笔为新记录的预填数据（不带原 id，保存时由前端生成新 _id） */
+function copyRecordBase(record) {
+  var r = record || {}
+  return {
+    type: r.type === 'income' ? 'income' : 'expense',
+    amountInCents: safeInt(r.amountInCents),
+    accountId: r.accountId || '',
+    note: r.note || '',
+    date: r.date || '',
+    tags: normalizeTags(r.tags)
+  }
+}
+
+/** 年度报表：收支、结余、储蓄率、月度序列、分类排行、活跃月数/天数、月均、单日最高、大额 TOP5 */
+function annualReport(records, year, todayISO) {
   var list = (records || []).filter(function (r) { return !r.isDeleted && String(r.date || '').slice(0, 4) === String(year) })
-  var expense = list.filter(function (r) { return r.type === 'expense' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
-  var income = list.filter(function (r) { return r.type === 'income' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+  var expenseList = list.filter(function (r) { return r.type === 'expense' })
+  var incomeList = list.filter(function (r) { return r.type === 'income' })
+  var expense = expenseList.reduce(function (s, r) { return s + r.amountInCents }, 0)
+  var income = incomeList.reduce(function (s, r) { return s + r.amountInCents }, 0)
+
   var months = []
   for (var m = 1; m <= 12; m++) {
     var key = year + '-' + String(m).padStart(2, '0')
     var inM = list.filter(function (r) { return r.date.slice(0, 7) === key })
-    months.push({
-      month: key,
-      expense: inM.filter(function (r) { return r.type === 'expense' }).reduce(function (s, r) { return s + r.amountInCents }, 0),
-      income: inM.filter(function (r) { return r.type === 'income' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
-    })
+    var exp = inM.filter(function (r) { return r.type === 'expense' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+    var inc = inM.filter(function (r) { return r.type === 'income' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+    months.push({ month: key, expense: exp, income: inc, expenseInCents: exp, incomeInCents: inc })
   }
+  var activeMonths = months.filter(function (mo) { return mo.expenseInCents > 0 || mo.incomeInCents > 0 }).length
+  var activeDays = new Set(list.map(function (r) { return r.date })).size
+
+  var today = todayISO || todayDate()
+  var todayYear = Number(today.slice(0, 4))
+  var todayMonth = todayISO ? Number(today.slice(5, 7)) : 12
+  var divisor = todayYear === Number(year) && todayMonth > 0 ? todayMonth : 12
+  var monthlyAverageExpenseInCents = activeMonths > 0 && divisor > 0 ? Math.round(expense / divisor) : 0
+
+  var dayMap = new Map()
+  expenseList.forEach(function (r) {
+    var item = dayMap.get(r.date) || { date: r.date, expenseInCents: 0, count: 0 }
+    item.expenseInCents += r.amountInCents
+    item.count += 1
+    dayMap.set(r.date, item)
+  })
+  var dayArr = Array.from(dayMap.values()).sort(function (a, b) {
+    return b.expenseInCents - a.expenseInCents || (a.date < b.date ? -1 : 1)
+  })
+  var maxExpenseDay = dayArr.length ? dayArr[0] : null
+
   var byCat = {}
-  list.filter(function (r) { return r.type === 'expense' }).forEach(function (r) {
+  var catCount = {}
+  expenseList.forEach(function (r) {
     byCat[r.accountId] = (byCat[r.accountId] || 0) + r.amountInCents
+    catCount[r.accountId] = (catCount[r.accountId] || 0) + 1
   })
   var topCats = Object.keys(byCat).map(function (id) { return { accountId: id, amountInCents: byCat[id] } })
     .sort(function (a, b) { return b.amountInCents - a.amountInCents })
+  var topCategories = topCats.map(function (c) {
+    return {
+      accountId: c.accountId,
+      amountInCents: c.amountInCents,
+      ratio: expense > 0 ? Math.round(c.amountInCents / expense * 10000) / 10000 : 0,
+      count: catCount[c.accountId] || 0
+    }
+  })
+  var topRecords = expenseList.slice().sort(function (a, b) {
+    return b.amountInCents - a.amountInCents || (a.date > b.date ? -1 : 1)
+  }).slice(0, 5).map(function (r) {
+    return { _id: r._id, accountId: r.accountId, amountInCents: r.amountInCents, date: r.date, note: r.note || '' }
+  })
+
   var savingsRate = income > 0 ? Math.round((income - expense) / income * 100) : 0
-  return { year: String(year), income: income, expense: expense, balance: income - expense, savingsRate: savingsRate, months: months, topCats: topCats }
+  return {
+    year: String(year),
+    recordCount: list.length,
+    income: income, expense: expense, balance: income - expense, savingsRate: savingsRate,
+    activeMonths: activeMonths, activeDays: activeDays,
+    monthlyAverageExpenseInCents: monthlyAverageExpenseInCents,
+    maxExpenseDay: maxExpenseDay,
+    months: months, topCats: topCats, topCategories: topCategories, topRecords: topRecords
+  }
 }
 
-module.exports = {
+const CORE_API = {
   toCents, toYuan, sumYuan, fmt,
   monthKey, yearKey, inRange,
   filterRecords, summarize, trendSeries, heatmap,
@@ -594,7 +776,16 @@ module.exports = {
   V3_SCHEMA_VERSION,
   normalizeTags, collectHistoryTags,
   daysInMonth, shiftMonth, materializeDueRecurring, annualReport,
+  compareMonth, dailyAverageExpense, monthDailyTotals, buildCalendarCells,
+  copyBudgetsFromPreviousMonth, recurringRecordId, validateRecurringRule, copyRecordBase,
   normalizeAccount, normalizeRecord, normalizeBudget, normalizeRecurringRule,
   validateBackupV3, buildBackupV3, parseBackup,
   legacyRecordToV3, rustRecordToV3, legacyCategoryToV3
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = CORE_API
+}
+if (typeof window !== 'undefined') {
+  window.Core = CORE_API
 }

@@ -199,6 +199,115 @@ t('年度报表：收支、结余、储蓄率与分类排行', () => {
   assert.strictEqual(rep.topCats[0].accountId, 'acc-test-coffee')
 })
 
+// ---------- 统计补全：环比 / 日均 / 日历 ----------
+
+function v3(over) {
+  return Object.assign({
+    _id: 'x', accountId: 'food', type: 'expense', amountInCents: 1000,
+    note: '', date: '2026-11-10', images: [], tags: [], isDeleted: false,
+    createdAt: '', updatedAt: '', createdAtMs: 1, updatedAtMs: 1
+  }, over)
+}
+
+const statsRecords = [
+  v3({ _id: 'a', date: '2026-11-10', amountInCents: 3000 }),
+  v3({ _id: 'b', date: '2026-11-15', amountInCents: 1000 }),
+  v3({ _id: 'c', date: '2026-10-20', amountInCents: 2000 }),
+  v3({ _id: 'd', date: '2026-10-22', amountInCents: 1000 }),
+  v3({ _id: 'e', date: '2026-09-12', amountInCents: 5000, isDeleted: true })
+]
+
+t('环比：上月有支出时按比例计算', () => {
+  const cmp = core.compareMonth(statsRecords, '2026-11', '2026-11-17')
+  assert.strictEqual(cmp.currentExpenseInCents, 4000)
+  assert.strictEqual(cmp.previousExpenseInCents, 3000)
+  assert.strictEqual(cmp.deltaInCents, 1000)
+  assert.strictEqual(cmp.percent, 1 / 3)
+})
+
+t('环比：上月为 0 时 percent 为 null', () => {
+  const cmp = core.compareMonth([v3({ _id: 'z', date: '2026-11-05', amountInCents: 800 })], '2026-11', '2026-11-17')
+  assert.strictEqual(cmp.previousExpenseInCents, 0)
+  assert.strictEqual(cmp.percent, null)
+})
+
+t('日均：当月按已过天数、历史月按整月、未来月为 0', () => {
+  assert.strictEqual(core.dailyAverageExpense(statsRecords, '2026-11', '2026-11-17'), Math.round(4000 / 17))
+  assert.strictEqual(core.dailyAverageExpense(statsRecords, '2026-10', '2026-11-17'), Math.round(3000 / 31))
+  assert.strictEqual(core.dailyAverageExpense(statsRecords, '2026-12', '2026-11-17'), 0)
+})
+
+t('日历：周一首列补齐 7 列，按最大支出分 0–4 级', () => {
+  const totals = core.monthDailyTotals(statsRecords, '2026-11')
+  const cells = core.buildCalendarCells('2026-11', totals)
+  assert.strictEqual(cells.length % 7, 0)
+  // 2026-11-01 为周日，首列（周一）前空 6 格
+  assert.strictEqual(cells[0].date, '')
+  assert.strictEqual(cells[6].day, 1)
+  const top = cells.find(c => c.expenseInCents === 3000)
+  const low = cells.find(c => c.expenseInCents === 1000)
+  assert.strictEqual(top.level, 4)
+  assert.strictEqual(low.level, 2)
+  assert.ok(cells.every(c => c.level >= 0 && c.level <= 4))
+})
+
+// ---------- 预算助手：沿用上月 ----------
+
+const budgetAccounts = [
+  { _id: 'food', type: 'expense', parentId: null, isDeleted: false },
+  { _id: 'dead', type: 'expense', parentId: null, isDeleted: true },
+  { _id: 'salary', type: 'income', parentId: null, isDeleted: false }
+]
+const prevBudgets = [
+  { month: '2026-10', accountId: null, amountInCents: 50000, isDeleted: false },
+  { month: '2026-10', accountId: 'food', amountInCents: 20000, isDeleted: false },
+  { month: '2026-10', accountId: 'dead', amountInCents: 10000, isDeleted: false },
+  { month: '2026-10', accountId: 'salary', amountInCents: 10000, isDeleted: false },
+  { month: '2026-10', accountId: 'gone', amountInCents: 5000, isDeleted: true }
+]
+const targetBudgets = [
+  { month: '2026-11', accountId: 'food', amountInCents: 18000, isDeleted: false }
+]
+
+t('沿用上月：跳过本月已有、失效分类与删除预算', () => {
+  const res = core.copyBudgetsFromPreviousMonth(prevBudgets, targetBudgets, budgetAccounts, '2026-11')
+  assert.strictEqual(res.copied.length, 1)
+  assert.strictEqual(res.copied[0].accountId, null)
+  assert.strictEqual(res.copied[0].amountInCents, 50000)
+  assert.strictEqual(res.skipped, 4)
+})
+
+// ---------- 周期记账：物化幂等 / 墓碑不复活 / 复制一笔 ----------
+
+t('周期：墓碑记录 id 参与判重，不被复活', () => {
+  const rule = [{ ...rules[0], startMonth: '2026-10' }]
+  const tombstoneId = 'rec-rc-rule-1-2026-10'
+  const created = core.materializeDueRecurring(rule, [tombstoneId], todayIso)
+  assert.ok(created.every(r => r._id !== tombstoneId))
+})
+
+t('周期：规则校验拦截非法字段', () => {
+  assert.strictEqual(core.validateRecurringRule({ type: 'expense', amountInCents: -1, dayOfMonth: 32, startMonth: 'bad', endMonth: '2026-01' }).valid, false)
+  assert.strictEqual(core.validateRecurringRule({ type: 'income', amountInCents: 100, dayOfMonth: 15, startMonth: '2026-11', endMonth: null }).valid, true)
+})
+
+t('复制一笔：预填数据不带原 id，标签清洗后保留', () => {
+  const base = core.copyRecordBase(v3({ _id: 'orig', accountId: 'food', amountInCents: 2800, note: '美式', date: '2026-12-20', tags: ['咖啡', ' 咖啡 ', '工作日'] }))
+  assert.strictEqual(base._id, undefined)
+  assert.deepStrictEqual(base.tags, ['咖啡', '工作日'])
+  assert.strictEqual(base.amountInCents, 2800)
+})
+
+t('年报：活跃天数、单日最高与大额 TOP5 口径', () => {
+  const rep = core.annualReport(parsed.records, 2026, '2026-12-22')
+  assert.strictEqual(rep.activeDays, 2)
+  assert.strictEqual(rep.maxExpenseDay.date, '2026-12-20')
+  assert.strictEqual(rep.maxExpenseDay.expenseInCents, 2800)
+  assert.ok(rep.topRecords.length <= 5)
+  assert.strictEqual(rep.topRecords[0].amountInCents, 2800)
+  assert.strictEqual(rep.monthlyAverageExpenseInCents, Math.round(2800 / 12))
+})
+
 console.log('\n==============================================')
 console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项')
 console.log('==============================================')

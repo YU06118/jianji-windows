@@ -108,6 +108,11 @@
             <button class="note-clear" id="add-noteclear" hidden>✕</button>
           </div>
         </div>
+        <div class="tag-row">
+          <div class="tag-chips" id="add-tagchips"></div>
+          <input class="tag-input" id="add-taginput" placeholder="加标签，回车确认" maxlength="8" autocomplete="off" />
+          <div class="tag-sugs" id="add-tagsugs"></div>
+        </div>
       </div>
 
       <div class="mid">
@@ -125,6 +130,8 @@
 
       <div class="save-bar">
         <button class="btn btn-primary btn-block" id="add-save">保存这一笔</button>
+        <button class="btn btn-plain btn-block" id="add-keep" hidden>保存并再记</button>
+        <button class="btn btn-plain" id="add-copy" hidden>复制为一笔</button>
       </div>
     </section>
 
@@ -140,6 +147,20 @@
 
       <div class="wrap">
         <div class="card" id="st-donutcard"></div>
+      </div>
+
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between"><span class="card-title">本月支出 TOP5</span></div>
+          <div id="st-top5"></div>
+        </div>
+      </div>
+
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between"><span class="card-title">消费日历</span><span class="card-sub">点某天看当日明细</span></div>
+          <div class="cal-grid" id="st-calendar"></div>
+        </div>
       </div>
 
       <div class="wrap" id="st-cbudgetwrap" hidden>
@@ -208,6 +229,30 @@
       <div class="wrap" id="gl-list"></div>
     </section>
 
+    <!-- ================= 周期记账 ================= -->
+    <section class="page" id="page-recurring" hidden>
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between">
+            <span class="card-title">周期记账</span>
+            <button class="cat-add" id="rc-add">＋ 新建</button>
+          </div>
+          <div class="sub">每月按规则自动生成一笔；停用或删除后不再产生。</div>
+          <div id="rc-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 年度报告 ================= -->
+    <section class="page" id="page-report" hidden>
+      <div class="month-bar">
+        <button class="mb-btn" id="rp-prev">‹</button>
+        <div class="mb-txt" id="rp-yearlabel"></div>
+        <button class="mb-btn" id="rp-next">›</button>
+      </div>
+      <div class="wrap" id="rp-body"></div>
+    </section>
+
     <!-- ================= 我的 ================= -->
     <section class="page" id="page-me" hidden>
       <div class="head-card" id="me-head"></div>
@@ -217,6 +262,18 @@
             <span class="c-ico">🐷</span>
             <span class="c-t">攒钱目标</span>
             <span class="c-v" id="me-goaltext"></span>
+            <span class="c-go">›</span>
+          </button>
+          <button class="cell" data-goto="recurring">
+            <span class="c-ico">🔁</span>
+            <span class="c-t">周期记账</span>
+            <span class="c-v">每月自动生成一笔</span>
+            <span class="c-go">›</span>
+          </button>
+          <button class="cell" data-goto="report">
+            <span class="c-ico">📊</span>
+            <span class="c-t">年度报告</span>
+            <span class="c-v">全年收支与大额 TOP5</span>
             <span class="c-go">›</span>
           </button>
           <button class="cell" data-goto="ledger">
@@ -451,7 +508,7 @@
                   <span class="about-t">简记 · 数据只在本机</span>
                   <span class="about-s">不联网 · 不上传 · 不注册 · Windows 桌面端</span>
                 </div>
-                <span class="about-ver" id="about-ver">v0.2.0</span>
+                <span class="about-ver" id="about-ver">v0.3.0</span>
               </div>
             </div>
           </section>
@@ -623,6 +680,65 @@
     </div>
   </div>
 
+  <!-- ============ 周期规则编辑 sheet ============ -->
+  <div class="sheet-mask" id="rc-mask"></div>
+  <div class="sheet" id="rc-sheet" hidden>
+    <div class="sheet-head">
+      <button class="sh-cancel" id="rc-cancel">取消</button>
+      <span class="sh-title" id="rc-title">新建周期规则</span>
+      <button class="sh-ok" id="rc-save">保存</button>
+    </div>
+    <div class="sheet-body">
+      <div class="fl">
+        <span class="fl-k">类型</span>
+        <div class="type-seg" id="rc-typeseg">
+          <button class="type-seg-i on" data-t="expense">支出</button>
+          <button class="type-seg-i" data-t="income">收入</button>
+        </div>
+      </div>
+      <div class="fl">
+        <span class="fl-k">分类</span>
+        <div class="cats" id="rc-cats"></div>
+      </div>
+      <div class="fl">
+        <span class="fl-k">金额</span>
+        <input class="fl-in num" id="rc-amt" inputmode="decimal" placeholder="0" />
+        <span class="fl-unit">元</span>
+      </div>
+      <div class="fl">
+        <span class="fl-k">记账日</span>
+        <input type="number" class="fl-in num" id="rc-day" min="1" max="31" placeholder="1" />
+        <span class="fl-unit">号</span>
+      </div>
+      <div class="fl">
+        <span class="fl-k">开始月</span>
+        <input type="month" class="fl-date" id="rc-start" />
+      </div>
+      <div class="fl">
+        <span class="fl-k">结束月</span>
+        <input type="month" class="fl-date" id="rc-end" />
+        <button class="fl-clear" id="rc-endclear" hidden>清除</button>
+      </div>
+      <div class="fl">
+        <span class="fl-k">备注</span>
+        <input class="fl-in" id="rc-note" maxlength="30" placeholder="可填，比如：房租" />
+      </div>
+      <button class="sheet-del" id="rc-del" hidden>删除这个规则</button>
+    </div>
+  </div>
+
+  <!-- ============ 日历当日明细 sheet ============ -->
+  <div class="sheet-mask" id="day-mask"></div>
+  <div class="sheet" id="day-sheet" hidden>
+    <div class="sheet-head">
+      <button class="sh-cancel" id="day-cancel">关闭</button>
+      <span class="sh-title" id="day-title">当日明细</span>
+    </div>
+    <div class="sheet-body">
+      <div id="day-list"></div>
+    </div>
+  </div>
+
   <!-- ============ Toast ============ -->
   <div class="toast" id="toast"></div>
 
@@ -642,5 +758,7 @@
   <script src="js/mp-core.js"></script>
   <script src="app.js"></script>
   <script src="js/ledger.js"></script>
+  <script src="js/recurring.js"></script>
+  <script src="js/annual-report.js"></script>
 </body>
 </html>

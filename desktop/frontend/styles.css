@@ -1344,6 +1344,80 @@ body.mode-light {
   opacity: var(--opacity-pressed);
 }
 
+/* ===== 标签输入 ===== */
+.tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: var(--r-full); background: var(--bg-2); color: var(--ink-2); font-size: 13px; }
+.tag-x { border: none; background: transparent; color: var(--ink-3); font-size: 12px; padding: 0 2px; cursor: pointer; }
+.tag-input { flex: 1; min-width: 120px; background: transparent; border: none; outline: none; color: var(--ink); font-size: 14px; padding: 6px 0; }
+.tag-sugs { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.tag-sug { border: 1px solid var(--line-2); background: transparent; color: var(--ink-2); border-radius: var(--r-full); padding: 4px 10px; font-size: 12px; cursor: pointer; }
+
+/* ===== 支出 TOP5 / 日历热力 ===== */
+.t5-row, .rp-rec { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.t5-row:last-child, .rp-rec:last-child { border-bottom: none; }
+.t5-rank { width: 26px; font-size: 16px; font-weight: 700; color: var(--ink-3); }
+.t5-mid { flex: 1; min-width: 0; }
+.t5-note { font-size: 15px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t5-when { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.t5-amt, .rp-rec-amt { font-size: 16px; font-weight: 700; }
+.t5-amt.expense, .rp-rec-amt.expense { color: var(--danger); }
+
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 12px; }
+.cal-head { text-align: center; font-size: 12px; color: var(--ink-3); padding: 4px 0; }
+.cal-cell { position: relative; aspect-ratio: 1; border-radius: 10px; background: var(--bg-2); display: flex; align-items: center; justify-content: center; }
+.cal-cell.spacer { background: transparent; }
+.cal-day { font-size: 13px; color: var(--ink-2); }
+.cal-cell.lv-1 { background: var(--pink-mist); }
+.cal-cell.lv-2 { background: var(--pink-soft); }
+.cal-cell.lv-3 { background: var(--pink); }
+.cal-cell.lv-4 { background: var(--pink-deep); }
+.cal-cell.lv-3 .cal-day, .cal-cell.lv-4 .cal-day { color: #fff; }
+
+/* ===== 周期规则 ===== */
+.rc-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.rc-row:last-child { border-bottom: none; }
+.rc-ico { width: 40px; height: 40px; border-radius: var(--r-card); background: var(--bg-2); display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.rc-mid { flex: 1; min-width: 0; }
+.rc-name { font-size: 15px; color: var(--ink); }
+.rc-sub { font-size: 12px; color: var(--ink-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-amt { font-size: 16px; font-weight: 700; }
+.rc-amt.income { color: var(--mint); }
+.rc-del { border: none; background: transparent; color: var(--ink-3); font-size: 14px; padding: 4px 8px; cursor: pointer; }
+
+/* ===== 年度报告 ===== */
+.rp-overall { margin-bottom: 16px; }
+.rp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+.rp-cell { text-align: center; }
+.rp-k { display: block; font-size: 13px; color: var(--ink-3); }
+.rp-v { display: block; font-size: 20px; font-weight: 700; margin-top: 6px; }
+.rp-v.expense { color: var(--danger); }
+.rp-v.income { color: var(--mint); }
+.rp-sub { margin-top: 12px; font-size: 13px; color: var(--ink-3); }
+.rp-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 8px; margin-top: 16px; align-items: end; }
+.rp-bar-col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.rp-bar-track { width: 100%; height: 180px; display: flex; align-items: flex-end; }
+.rp-bar-fill { width: 100%; border-radius: 6px; background: var(--pink-soft); }
+.rp-bar-fill.hot { background: var(--danger); }
+.rp-bar-x { font-size: 11px; color: var(--ink-3); }
+.rp-cats { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+.rp-cat { display: flex; align-items: center; gap: 10px; }
+.rp-rank { width: 20px; font-size: 13px; color: var(--ink-3); }
+.rp-cat-ico { font-size: 18px; width: 28px; }
+.rp-cat-mid { flex: 1; min-width: 0; }
+.rp-cat-name { font-size: 14px; color: var(--ink); margin-bottom: 6px; }
+.rp-cat-bar { height: 8px; border-radius: var(--r-full); background: var(--bg-2); overflow: hidden; }
+.rp-cat-fill { height: 100%; border-radius: var(--r-full); }
+.rp-cat-amt { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.rp-records { margin-top: 12px; }
+.rp-rec-mid { flex: 1; min-width: 0; }
+.rp-rec-name { font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-rec-date { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+
+/* ===== 首页预算预警文字 ===== */
+.hero-warn { margin-top: 10px; font-size: 13px; color: #fff; background: rgba(0, 0, 0, .18); border-radius: 12px; padding: 8px 12px; }
+.hero-warn.over { background: rgba(0, 0, 0, .28); }
+
 /* 动效降级：尊重系统「减少动态效果」，时长压到 1ms，禁用滚动平滑。 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

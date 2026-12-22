@@ -1239,7 +1239,15 @@
     budgetStatus(ym) {
       const month = ym || D.thisMonth()
       const s = store.getSettings()
-      const total = M.parse(s.budget.total)
+      /* 预算以 budgets 集合为准，settings KV 作为旧数据兜底 */
+      const col = _budgets.filter(function (b) { return b.month === month && !b.isDeleted })
+      const totalRow = col.filter(function (b) { return !b.accountId })[0]
+      const colTotal = totalRow ? M.toYuan(totalRow.amountInCents) : 0
+      const total = colTotal > 0 ? colTotal : M.parse(s.budget.total)
+      const catBudget = Object.assign({}, s.budget.cats || {})
+      col.filter(function (b) { return b.accountId }).forEach(function (b) {
+        catBudget[b.accountId] = M.toYuan(b.amountInCents)
+      })
       const sum = store.summary(month)
       const used = sum.expense
       const daysLeft = Math.max(0, D.daysInMonth(month) - D.daysPassedInMonth(month)) + (month === D.thisMonth() ? 1 : 0)
@@ -1263,7 +1271,6 @@
       const suggestDaily = total > 0 ? M.toYuan(Math.round(M.toCents(total) / monthDays)) : 0
 
       const cats = []
-      const catBudget = s.budget.cats || {}
       const catUsedMap = {}
       for (let i = 0; i < sum.byCat.length; i++) catUsedMap[sum.byCat[i].key] = sum.byCat[i].amount
       Object.keys(catBudget).forEach(function (k) {
@@ -1439,6 +1446,79 @@
       })
       return ok ? item : null
     },
+    async toggleRecurring(id, enabled) {
+      const rule = _recurring.filter(function (x) { return x._id === id })[0]
+      if (!rule) return false
+      const next = Object.assign({}, rule, { enabled: !!enabled, updatedAt: new Date().toISOString(), updatedAtMs: Date.now() })
+      const ok = await writeOrWarn(async function () {
+        await invoke('save_recurring', { rule: v3RuleToDb(next) })
+        const idx = _recurring.findIndex(function (x) { return x._id === id })
+        if (idx >= 0) _recurring[idx] = next
+      })
+      return ok
+    },
+    async deleteRecurring(id) {
+      const rule = _recurring.filter(function (x) { return x._id === id })[0]
+      if (!rule) return false
+      const tomb = Object.assign({}, rule, { isDeleted: true, enabled: false, updatedAt: new Date().toISOString(), updatedAtMs: Date.now() })
+      const ok = await writeOrWarn(async function () {
+        await invoke('save_recurring', { rule: v3RuleToDb(tomb) })
+        _recurring = _recurring.filter(function (x) { return x._id !== id })
+      })
+      return ok
+    },
+
+    /* 历史标签：按使用频次降序（core.collectHistoryTags 同口径） */
+    historyTags(limit) {
+      const all = store.getAllRecords(36)
+      const counts = {}
+      all.forEach(function (r) {
+        normalizeTags(r.tags).forEach(function (tag) { counts[tag] = (counts[tag] || 0) + 1 })
+      })
+      return Object.keys(counts).sort(function (a, b) {
+        return counts[b] - counts[a] || a.localeCompare(b)
+      }).slice(0, limit || 20)
+    },
+
+    /* 到期周期账单物化：确定性 id，已有（含墓碑）不重复生成 */
+    async materializeDueRecords(todayISO) {
+      const today = todayISO || D.today()
+      const rules = _recurring.filter(function (r) { return !r.isDeleted })
+      const existingIds = new Set()
+      Object.keys(_trashed).forEach(function (id) { existingIds.add(id) })
+      Object.keys(_months).forEach(function (ym) {
+        _months[ym].forEach(function (r) { existingIds.add(r.id) })
+      })
+      const created = Core.materializeDueRecurring(rules, Array.from(existingIds), today)
+      for (let i = 0; i < created.length; i++) {
+        const rec = created[i]
+        const ym = D.toMonthKey(rec.date)
+        await writeOrWarn(async function () {
+          await invoke('save_record', { record: v3RecordToDb(rec) })
+          const internal = {
+            id: rec._id, type: rec.type, amount: M.toYuan(rec.amountInCents),
+            cat: S.cleanCat(rec.accountId, rec.type), note: rec.note || '', date: rec.date,
+            ts: rec.createdAtMs || Date.now(), tags: normalizeTags(rec.tags), deleted: false,
+            createdAtMs: rec.createdAtMs, updatedAtMs: rec.updatedAtMs
+          }
+          if (!_months[ym]) _months[ym] = []
+          _months[ym].push(internal)
+          _months[ym].sort(function (a, b) { return (b.createdAtMs || 0) - (a.createdAtMs || 0) })
+        })
+      }
+      return created.length
+    },
+
+    /* 沿用上月预算：跳过本月已有与失效分类，写入 budgets 集合 */
+    async copyBudgetsFromPrevMonth(targetMonth) {
+      const month = S.isMonthKey(targetMonth) ? targetMonth : D.thisMonth()
+      const res = Core.copyBudgetsFromPreviousMonth(_budgets, _budgets, _accounts, month)
+      for (let i = 0; i < res.copied.length; i++) {
+        const b = res.copied[i]
+        await store.saveBudget({ month: month, accountId: b.accountId, amountInCents: b.amountInCents })
+      }
+      return res
+    },
 
     /* ---- 备份与恢复：统一 v3，旧格式只读兼容 ---- */
     exportJSON() {
@@ -1607,8 +1687,228 @@
     }
   }
 
+  /* ---- 纯逻辑（与 shared/core.js 同口径；Node 断言在 shared/core.test.js） ---- */
+  function _todayDate() { return new Date().toISOString().slice(0, 10) }
+  function _monthRecords(records, month) {
+    return (records || []).filter(r => !r.isDeleted && String(r.date || '').slice(0, 7) === month)
+  }
+  function _monthExpense(records, month) {
+    return _monthRecords(records, month).reduce((s, r) => s + r.amountInCents, 0)
+  }
+
+  function compareMonth(records, month, todayISO) {
+    const previousMonth = D.shiftMonth(month, -1)
+    const currentExpenseInCents = _monthExpense(records, month)
+    const previousExpenseInCents = _monthExpense(records, previousMonth)
+    const deltaInCents = currentExpenseInCents - previousExpenseInCents
+    return {
+      month: month, previousMonth: previousMonth,
+      currentExpenseInCents: currentExpenseInCents, previousExpenseInCents: previousExpenseInCents,
+      deltaInCents: deltaInCents,
+      percent: previousExpenseInCents > 0 ? deltaInCents / previousExpenseInCents : null
+    }
+  }
+
+  function dailyAverageExpense(records, month, todayISO) {
+    const today = todayISO || _todayDate()
+    const todayMonth = today.slice(0, 7)
+    let divisor = 0
+    if (month === todayMonth) divisor = Number(today.slice(8, 10))
+    else if (month < todayMonth) divisor = D.daysInMonth(month)
+    const total = _monthExpense(records, month)
+    if (divisor <= 0 || total <= 0) return 0
+    return Math.round(total / divisor)
+  }
+
+  function monthDailyTotals(records, month) {
+    const totalDays = D.daysInMonth(month)
+    const totals = []
+    for (let day = 1; day <= totalDays; day++) {
+      const date = month + '-' + String(day).padStart(2, '0')
+      totals.push({ date: date, day: day, expenseInCents: 0, incomeInCents: 0, count: 0 })
+    }
+    const index = new Map(totals.map(t => [t.date, t]))
+    _monthRecords(records, month).forEach(r => {
+      const b = index.get(r.date)
+      if (!b) return
+      b.count += 1
+      if (r.type === 'expense') b.expenseInCents += r.amountInCents
+      else b.incomeInCents += r.amountInCents
+    })
+    return totals
+  }
+
+  function buildCalendarCells(month, totals) {
+    const p = D.parseMonth(month)
+    const totalDays = D.daysInMonth(month)
+    const offset = (new Date(p.y, p.m - 1, 1).getDay() + 6) % 7
+    const totalMap = new Map(totals.map(t => [t.date, t]))
+    const maxExpense = totals.reduce((max, t) => Math.max(max, t.expenseInCents), 0)
+    const cells = []
+    for (let i = 0; i < offset; i++) cells.push({ date: '', day: 0, expenseInCents: 0, level: 0 })
+    for (let day = 1; day <= totalDays; day++) {
+      const date = month + '-' + String(day).padStart(2, '0')
+      const amount = totalMap.get(date) ? totalMap.get(date).expenseInCents : 0
+      let level = 0
+      if (amount > 0 && maxExpense > 0) level = Math.min(4, Math.max(1, Math.ceil(amount / maxExpense * 4)))
+      cells.push({ date: date, day: day, expenseInCents: amount, level: level })
+    }
+    while (cells.length % 7 !== 0) cells.push({ date: '', day: 0, expenseInCents: 0, level: 0 })
+    return cells
+  }
+
+  function copyBudgetsFromPreviousMonth(prevBudgets, targetBudgets, accounts, targetMonth) {
+    const active = new Set(
+      (accounts || []).filter(a => a.type === 'expense' && !a.parentId && !a.isDeleted).map(a => a._id)
+    )
+    const occupied = new Set()
+    ;(targetBudgets || []).forEach(b => {
+      if (b.month === targetMonth && !b.isDeleted) occupied.add(b.accountId || '__total__')
+    })
+    const copied = []
+    let skipped = 0
+    ;(prevBudgets || []).forEach(b => {
+      if (b.month !== D.shiftMonth(targetMonth, -1)) return
+      const key = b.accountId || '__total__'
+      const accountOk = b.accountId === null || b.accountId === '' || active.has(b.accountId)
+      if (b.isDeleted || !accountOk || occupied.has(key)) { skipped += 1; return }
+      copied.push({ month: targetMonth, accountId: b.accountId || null, amountInCents: safeInt(b.amountInCents) })
+      occupied.add(key)
+    })
+    return { copied: copied, skipped: skipped }
+  }
+
+  function recurringRecordId(ruleId, month) { return 'rec-rc-' + ruleId + '-' + month }
+
+  function validateRecurringRule(rule) {
+    const p = rule || {}
+    const errors = []
+    if (p.type !== 'income' && p.type !== 'expense') errors.push('类型非法')
+    if (!Number.isSafeInteger(p.amountInCents) || p.amountInCents < 0) errors.push('金额必须为非负整数分')
+    if (!Number.isInteger(p.dayOfMonth) || p.dayOfMonth < 1 || p.dayOfMonth > 31) errors.push('记账日必须为 1–31')
+    if (!S.isMonthKey(p.startMonth)) errors.push('开始月非法')
+    if (p.endMonth && (!S.isMonthKey(p.endMonth) || p.endMonth < p.startMonth)) errors.push('结束月不能早于开始月')
+    return { valid: errors.length === 0, errors: errors }
+  }
+
+  function copyRecordBase(record) {
+    const r = record || {}
+    return {
+      type: r.type === 'income' ? 'income' : 'expense',
+      amountInCents: safeInt(r.amountInCents),
+      accountId: r.accountId || '', note: r.note || '', date: r.date || '',
+      tags: normalizeTags(r.tags)
+    }
+  }
+
+  function annualReport(records, year, todayISO) {
+    const list = (records || []).filter(r => !r.isDeleted && String(r.date || '').slice(0, 4) === String(year))
+    const expenseList = list.filter(r => r.type === 'expense')
+    const incomeList = list.filter(r => r.type === 'income')
+    const expense = expenseList.reduce((s, r) => s + r.amountInCents, 0)
+    const income = incomeList.reduce((s, r) => s + r.amountInCents, 0)
+
+    const months = []
+    for (let m = 1; m <= 12; m++) {
+      const key = year + '-' + String(m).padStart(2, '0')
+      const inM = list.filter(r => r.date.slice(0, 7) === key)
+      const exp = inM.filter(r => r.type === 'expense').reduce((s, r) => s + r.amountInCents, 0)
+      const inc = inM.filter(r => r.type === 'income').reduce((s, r) => s + r.amountInCents, 0)
+      months.push({ month: key, expense: exp, income: inc, expenseInCents: exp, incomeInCents: inc })
+    }
+    const activeMonths = months.filter(mo => mo.expenseInCents > 0 || mo.incomeInCents > 0).length
+    const activeDays = new Set(list.map(r => r.date)).size
+
+    const today = todayISO || _todayDate()
+    const todayYear = Number(today.slice(0, 4))
+    const todayMonth = todayISO ? Number(today.slice(5, 7)) : 12
+    const divisor = todayYear === Number(year) && todayMonth > 0 ? todayMonth : 12
+    const monthlyAverageExpenseInCents = activeMonths > 0 && divisor > 0 ? Math.round(expense / divisor) : 0
+
+    const dayMap = new Map()
+    expenseList.forEach(r => {
+      const item = dayMap.get(r.date) || { date: r.date, expenseInCents: 0, count: 0 }
+      item.expenseInCents += r.amountInCents
+      item.count += 1
+      dayMap.set(r.date, item)
+    })
+    const dayArr = Array.from(dayMap.values()).sort((a, b) =>
+      b.expenseInCents - a.expenseInCents || (a.date < b.date ? -1 : 1))
+    const maxExpenseDay = dayArr.length ? dayArr[0] : null
+
+    const byCat = {}
+    const catCount = {}
+    expenseList.forEach(r => {
+      byCat[r.accountId] = (byCat[r.accountId] || 0) + r.amountInCents
+      catCount[r.accountId] = (catCount[r.accountId] || 0) + 1
+    })
+    const topCats = Object.keys(byCat).map(id => ({ accountId: id, amountInCents: byCat[id] }))
+      .sort((a, b) => b.amountInCents - a.amountInCents)
+    const topCategories = topCats.map(c => ({
+      accountId: c.accountId, amountInCents: c.amountInCents,
+      ratio: expense > 0 ? Math.round(c.amountInCents / expense * 10000) / 10000 : 0,
+      count: catCount[c.accountId] || 0
+    }))
+    const topRecords = expenseList.slice().sort((a, b) =>
+      b.amountInCents - a.amountInCents || (a.date > b.date ? -1 : 1))
+      .slice(0, 5).map(r => ({
+        _id: r._id, accountId: r.accountId, amountInCents: r.amountInCents,
+        date: r.date, note: r.note || ''
+      }))
+
+    const savingsRate = income > 0 ? Math.round((income - expense) / income * 100) : 0
+    return {
+      year: String(year), recordCount: list.length,
+      income: income, expense: expense, balance: income - expense, savingsRate: savingsRate,
+      activeMonths: activeMonths, activeDays: activeDays,
+      monthlyAverageExpenseInCents: monthlyAverageExpenseInCents,
+      maxExpenseDay: maxExpenseDay,
+      months: months, topCats: topCats, topCategories: topCategories, topRecords: topRecords
+    }
+  }
+
+  function materializeDueRecurring(rules, existingIds, todayISO) {
+    const todayMonth = String(todayISO || '').slice(0, 7)
+    const out = []
+    ;(rules || []).forEach(rule => {
+      if (!rule.enabled || rule.isDeleted) return
+      if (!/^\d{4}-\d{2}$/.test(rule.startMonth) || rule.startMonth > todayMonth) return
+      if (rule.endMonth && rule.endMonth < rule.startMonth) return
+      let month = rule.startMonth
+      const seen = new Set(existingIds || [])
+      while (month <= todayMonth) {
+        if (rule.endMonth && month > rule.endMonth) break
+        const recordId = 'rec-rc-' + rule._id + '-' + month
+        if (seen.has(recordId)) { month = D.shiftMonth(month, 1); continue }
+        const p = D.parseMonth(month)
+        const day = Math.min(rule.dayOfMonth, D.daysInMonth(month))
+        const date = month + '-' + String(day).padStart(2, '0')
+        if (date > todayISO) break
+        const now = Date.now()
+        seen.add(recordId)
+        out.push({
+          _id: recordId, accountId: rule.accountId, type: rule.type,
+          amountInCents: rule.amountInCents, note: rule.note, date: date, images: [],
+          tags: [], isDeleted: false, createdAt: new Date(now).toISOString(),
+          updatedAt: new Date(now).toISOString(), createdAtMs: now, updatedAtMs: now
+        })
+        month = D.shiftMonth(month, 1)
+      }
+    })
+    return out
+  }
+
+  const Core = {
+    compareMonth: compareMonth, dailyAverageExpense: dailyAverageExpense,
+    monthDailyTotals: monthDailyTotals, buildCalendarCells: buildCalendarCells,
+    copyBudgetsFromPreviousMonth: copyBudgetsFromPreviousMonth,
+    recurringRecordId: recurringRecordId, validateRecurringRule: validateRecurringRule,
+    copyRecordBase: copyRecordBase, annualReport: annualReport,
+    materializeDueRecurring: materializeDueRecurring
+  }
+
   global.JJ = {
-    M, D, C, S, store, IN_TAURI, invoke, uid,
+    M, D, C, S, store, IN_TAURI, invoke, uid, Core,
     normalizeTags, parseBackupV3, internalToV3, v3RecordToDb, v3AccountToDb,
     normalizeV3Account, normalizeV3Record, normalizeV3Budget, normalizeV3Rule
   }

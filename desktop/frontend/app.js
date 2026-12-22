@@ -13,7 +13,7 @@
     if (window.console) console.error('[jianji]', msg, '@' + (src || '').split('/').pop() + ':' + line + ':' + col)
     return false
   }
-  const { M, D, C, S, store, IN_TAURI, uid } = window.JJ
+  const { M, D, C, S, store, IN_TAURI, uid, Core } = window.JJ
 
   /* ================= 基础工具 ================= */
   const $ = id => document.getElementById(id)
@@ -119,20 +119,23 @@
     else if (page === 'ledger' && window.Ledger) window.Ledger.renderLedger()
     else if (page === 'cats' && window.Ledger) window.Ledger.renderCats()
     else if (page === 'trash' && window.Ledger) window.Ledger.renderTrash()
+    else if (page === 'recurring' && window.Recurring) { window.Recurring.materialize(); window.Recurring.renderRecurring() }
+    else if (page === 'report' && window.Report) window.Report.renderReport()
   }
 
   /* 暴露给独立页面模块（js/ledger.js）复用，避免重复实现 */
   window.App = {
-    $, esc, toast, askConfirm, store, M, D, C, goto,
+    $, esc, toast, askConfirm, store, M, D, C, goto, Core,
     refresh: () => render(curPage),
     currentPage: () => curPage,
-    openAddEdit, delRecordFlow, iconImg
+    openAddEdit, openCopyFrom, delRecordFlow, iconImg
   }
 
   /* =========================================================================
      首页
      ========================================================================= */
   function renderIndex() {
+    store.materializeDueRecords()
     const ym = D.thisMonth()
     const today = D.today()
     const bs = store.budgetStatus(ym)
@@ -199,6 +202,11 @@
         hero += '<span class="foot-k">本月已结束</span><span class="foot-v">共花 ¥' + esc(M.fmt(bs.hasBudget ? bs.used : sum.expense)) + '</span>'
       }
       hero += '</div>'
+      if (bs.status === 'warn') {
+        hero += '<div class="hero-warn">已用 ' + bs.pct + '%，接近预算上限，注意控制</div>'
+      } else if (bs.status === 'over') {
+        hero += '<div class="hero-warn over">已超支 ¥' + esc(M.fmt(Math.abs(bs.left))) + '，先停掉非必要开销</div>'
+      }
     } else {
       hero += '<div class="hero-mask1"></div><div class="hero-mask2"></div>'
       hero += '<div class="hero-top"><span class="hero-label">本月已花</span></div>'
@@ -363,7 +371,7 @@
   /* =========================================================================
      记一笔（add）
      ========================================================================= */
-  const addState = { type: 'expense', cat: 'food', catTouched: false, autoHint: false, editingId: '', editingYm: '' }
+  const addState = { type: 'expense', cat: 'food', catTouched: false, autoHint: false, editingId: '', editingYm: '', tags: [], copyFrom: '' }
 
   function openAddEdit(ym, id) {
     goto('add')
@@ -371,10 +379,12 @@
     if (!rec) return
     addState.editingId = rec.id
     addState.editingYm = ym
+    addState.copyFrom = ''
     addState.type = rec.type
     addState.cat = rec.cat
     addState.catTouched = true
     addState.autoHint = false
+    addState.tags = normalizeTags(rec.tags)
     $('add-amt').value = String(rec.amount)
     $('add-note').value = rec.note || ''
     $('add-date').value = rec.date
@@ -382,19 +392,69 @@
     $('add-noteclear').hidden = !rec.note
     refreshAddView()
   }
+
+  /* 复制为一笔：预填但新建保存，生成新 _id */
+  function openCopyFrom(ym, id) {
+    goto('add')
+    const rec = store.getRecords(ym).filter(r => r.id === id)[0]
+    if (!rec) return
+    addState.editingId = ''
+    addState.editingYm = ym
+    addState.copyFrom = rec.id
+    addState.type = rec.type
+    addState.cat = rec.cat
+    addState.catTouched = true
+    addState.autoHint = false
+    addState.tags = normalizeTags(rec.tags)
+    $('add-amt').value = String(rec.amount)
+    $('add-note').value = rec.note || ''
+    $('add-date').value = rec.date
+    $('add-save').textContent = '保存这一笔'
+    $('add-noteclear').hidden = !rec.note
+    refreshAddView()
+  }
+
   function resetAdd() {
     addState.editingId = ''
     addState.editingYm = ''
+    addState.copyFrom = ''
     addState.type = 'expense'
     addState.cat = 'food'
     addState.catTouched = false
     addState.autoHint = false
+    addState.tags = []
     $('add-amt').value = ''
     $('add-note').value = ''
     $('add-date').value = D.today()
     $('add-save').textContent = '保存这一笔'
     $('add-noteclear').hidden = true
     refreshAddView()
+  }
+
+  function normalizeTags(tags) { return JJ.normalizeTags(tags) }
+
+  function addTag(tag) {
+    const next = normalizeTags(addState.tags.concat(tag || ''))
+    addState.tags = next
+    $('add-taginput').value = ''
+    refreshTagView()
+  }
+  function removeTag(tag) {
+    addState.tags = addState.tags.filter(t => t !== tag)
+    refreshTagView()
+  }
+  function refreshTagView() {
+    const chips = $('add-tagchips')
+    chips.innerHTML = addState.tags.map(t =>
+      '<span class="tag-chip">' + esc(t) + '<button class="tag-x" data-tag="' + esc(t) + '">✕</button></span>'
+    ).join('')
+    chips.querySelectorAll('.tag-x').forEach(b => { b.onclick = () => removeTag(b.dataset.tag) })
+    const sugs = $('add-tagsugs')
+    const history = store.historyTags(8).filter(t => addState.tags.indexOf(t) < 0)
+    sugs.innerHTML = history.map(t =>
+      '<button class="tag-sug" data-tag="' + esc(t) + '">#' + esc(t) + '</button>'
+    ).join('')
+    sugs.querySelectorAll('.tag-sug').forEach(b => { b.onclick = () => addTag(b.dataset.tag) })
   }
   function refreshAddView() {
     const cats = C.catsOf(addState.type)
@@ -434,6 +494,11 @@
       '<div class="stat"><span class="stat-k">今日花掉</span><span class="stat-v num">¥' + esc(M.fmt(todayExpense)) + '</span></div>' +
       '<div class="stat"><span class="stat-k">本月支出</span><span class="stat-v num">¥' + esc(M.fmt(sum.expense)) + '</span></div>' +
       '<div class="stat"><span class="stat-k">今日已记</span><span class="stat-v num">' + count + ' 笔</span></div>'
+
+    refreshTagView()
+    const isEdit = !!addState.editingId
+    $('add-keep').hidden = isEdit
+    $('add-copy').hidden = !isEdit
   }
   function reguess() {
     if (addState.catTouched) return
@@ -450,14 +515,15 @@
     }
     refreshAddView()
   }
-  async function submitAdd() {
+  async function submitAdd(keep) {
     if (submitAdd._busy) return
     const amount = M.parse($('add-amt').value)
     if (!(amount > 0)) { toast('先输入金额'); return }
     submitAdd._busy = true
     const payload = {
       type: addState.type, amount: amount,
-      cat: addState.cat, note: $('add-note').value, date: $('add-date').value || D.today()
+      cat: addState.cat, note: $('add-note').value, date: $('add-date').value || D.today(),
+      tags: addState.tags
     }
     if (addState.editingId) {
       await store.updateRecord(addState.editingYm, addState.editingId, payload)
@@ -467,8 +533,23 @@
     submitAdd._busy = false
     /* P0：写库失败时不提示成功、不清表单 */
     if (!store.lastWriteOk()) { toast('保存失败，空间可能已满'); return }
-    toast(addState.editingId ? '改好了' : '记好了')
-    resetAdd()
+    if (keep && !addState.editingId) {
+      const keepType = addState.type
+      const keepCat = addState.cat
+      const keepDate = payload.date
+      addState.type = keepType
+      addState.cat = keepCat
+      $('add-date').value = keepDate
+      $('add-amt').value = ''
+      $('add-note').value = ''
+      addState.tags = []
+      refreshAddView()
+      $('add-amt').focus()
+      toast('已记下，接着写下一笔')
+    } else {
+      toast(addState.editingId ? '改好了' : '记好了')
+      resetAdd()
+    }
   }
 
   /* =========================================================================
@@ -600,6 +681,46 @@
         '<div class="empty-txt">这个月还没有记录</div><div class="empty-txt">记上几笔，这里就能看出钱去哪了</div></div>'
     }
 
+    /* 当月支出 TOP5，点进详情 */
+    const top5 = records.filter(r => r.type === 'expense')
+      .sort((a, b) => M.toCents(b.amount) - M.toCents(a.amount) || (a.date > b.date ? -1 : 1) || (b.ts - a.ts))
+      .slice(0, 5)
+      .map(r => ({ id: r.id, when: D.human(r.date), note: r.note || C.catName(r.cat), amountText: M.fmt(r.amount) }))
+    $('st-top5').innerHTML = top5.length ? top5.map((r, i) =>
+      '<div class="t5-row" data-id="' + esc(r.id) + '">' +
+      '<span class="t5-rank">' + (i + 1) + '</span>' +
+      '<div class="t5-mid"><div class="t5-note">' + esc(r.note) + '</div><div class="t5-when">' + esc(r.when) + '</div></div>' +
+      '<span class="t5-amt num expense">¥' + esc(r.amountText) + '</span></div>'
+    ).join('') : '<div class="empty"><div class="empty-txt">这个月还没有支出</div></div>'
+    $('st-top5').querySelectorAll('.t5-row').forEach(el => {
+      el.onclick = () => openAddEdit(ym, el.dataset.id)
+    })
+
+    /* 消费日历热力：周一为首列，按当月最大支出分 0–4 级 */
+    const totals = []
+    const totalDays = D.daysInMonth(ym)
+    for (let d = 1; d <= totalDays; d++) {
+      const date = ym + '-' + String(d).padStart(2, '0')
+      totals.push({ date: date, day: d, expenseInCents: 0, incomeInCents: 0, count: 0 })
+    }
+    const tIdx = new Map(totals.map(t => [t.date, t]))
+    records.forEach(r => {
+      const b = tIdx.get(r.date)
+      if (!b) return
+      b.count += 1
+      if (r.type === 'expense') b.expenseInCents += M.toCents(r.amount)
+      else b.incomeInCents += M.toCents(r.amount)
+    })
+    const cells = Core.buildCalendarCells(ym, totals)
+    const weekHead = ['一', '二', '三', '四', '五', '六', '日']
+    $('st-calendar').innerHTML = weekHead.map(w => '<span class="cal-head">' + w + '</span>').join('') +
+      cells.map(c => c.date
+        ? '<div class="cal-cell lv-' + c.level + '" data-date="' + esc(c.date) + '"><span class="cal-day">' + c.day + '</span></div>'
+        : '<div class="cal-cell spacer"></div>').join('')
+    $('st-calendar').querySelectorAll('.cal-cell[data-date]').forEach(el => {
+      el.onclick = () => openDaySheet(el.dataset.date)
+    })
+
     $('st-cbudgetwrap').hidden = !catBudgets.length
     $('st-cbudget').innerHTML = catBudgets.map(c =>
       '<div class="cb"><div class="cb-head"><span class="cb-name">' + esc(c.name) + '</span>' +
@@ -665,6 +786,34 @@
     ctx.fillStyle = dark ? '#F5F5F5' : '#2E2A2B'
     ctx.font = 'bold 21px sans-serif'
     ctx.fillText('¥' + M.short(total), cx, cy + 11)
+  }
+
+  /* 日历当日明细 sheet */
+  function openDaySheet(date) {
+    const ym = date.slice(0, 7)
+    const rows = store.getRecords(ym).filter(r => r.date === date)
+    $('day-title').textContent = date + ' 明细'
+    $('day-list').innerHTML = rows.length ? rows.map(r => {
+      const c = C.getCat(r.cat)
+      const tags = (r.tags || []).length ? '<span class="rec-tags">' + r.tags.map(esc).join(' · ') + '</span>' : ''
+      return '<div class="rec lg-rec" data-id="' + esc(r.id) + '" data-ym="' + esc(ym) + '">' +
+        '<div class="rec-ico">' + iconImg(r.cat) + '</div>' +
+        '<div class="rec-mid"><div class="rec-note">' + esc(r.note || c.name) + '</div>' +
+        '<div class="rec-sub">' + esc(c.name) + tags + '</div></div>' +
+        '<span class="rec-amt num ' + (r.type === 'income' ? 'income' : '') + '">' +
+        (r.type === 'income' ? '+' : '-') + '¥' + esc(M.fmt(r.amount)) + '</span></div>'
+    }).join('') : '<div class="empty"><div class="empty-txt">这一天没有记录</div></div>'
+    $('day-list').querySelectorAll('.lg-rec').forEach(row => {
+      row.onclick = () => { closeDaySheet(); openAddEdit(row.dataset.ym, row.dataset.id) }
+    })
+    $('day-sheet').hidden = false
+    $('day-mask').classList.add('show')
+    requestAnimationFrame(() => $('day-sheet').classList.add('show'))
+  }
+  function closeDaySheet() {
+    $('day-sheet').classList.remove('show')
+    $('day-mask').classList.remove('show')
+    setTimeout(() => { $('day-sheet').hidden = true }, 300)
   }
 
   /* 年月两级选择器（年份网格 → 月份网格） */
@@ -759,7 +908,8 @@
     renderBdCats()
     $('bd-sugs').innerHTML =
       (sugText ? '<button class="sug-pill" id="bd-usesug">按上个月花销填 ¥' + esc(sugText) + '</button>' : '') +
-      (bdState.historyText ? '<button class="sug-pill" id="bd-usehist">按近 3 个月平均填 ¥' + esc(bdState.historyText) + '</button>' : '')
+      (bdState.historyText ? '<button class="sug-pill" id="bd-usehist">按近 3 个月平均填 ¥' + esc(bdState.historyText) + '</button>' : '') +
+      '<button class="sug-pill" id="bd-copyprev">沿用上月预算</button>'
     const usesug = $('bd-usesug')
     if (usesug) usesug.onclick = () => {
       $('bd-total').value = String(M.parse(usesug.textContent.replace('按上个月花销填 ¥', '')))
@@ -767,6 +917,8 @@
     }
     const usehist = $('bd-usehist')
     if (usehist) usehist.onclick = fillByHistory
+    const copyprev = $('bd-copyprev')
+    if (copyprev) copyprev.onclick = copyPrevBudget
     $('bd-fillhist').hidden = !bdState.historyText
     $('bd-clear').hidden = !(M.parse($('bd-total').value) > 0)
     recalcBd()
@@ -839,6 +991,12 @@
     renderBdCats()
     recalcBd()
     toast('已按历史填好，可再微调')
+  }
+  async function copyPrevBudget() {
+    const res = await store.copyBudgetsFromPrevMonth(D.thisMonth())
+    if (!store.lastWriteOk()) { toast('保存失败，空间可能已满'); return }
+    toast(res.copied.length ? '已沿用上月 ' + res.copied.length + ' 项预算' : '上月没有可沿用的预算')
+    renderBudget()
   }
   async function saveBudget() {
     const total = M.parse($('bd-total').value)
@@ -1247,7 +1405,14 @@
         { okText: '知道了', hideCancel: true, danger: true })
     })
     await store.init()
+    await store.materializeDueRecords()
     applyAppearance()
+
+    /* 回到前台 / 重新聚焦时补跑周期物化 */
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) store.materializeDueRecords()
+    })
+    window.addEventListener('focus', () => store.materializeDueRecords())
 
     /* 关于页版本号与实际包版本对齐 */
     try {
@@ -1309,7 +1474,14 @@
       $('add-noteclear').hidden = true
       reguess()
     }
-    $('add-save').onclick = submitAdd
+    $('add-save').onclick = () => submitAdd(false)
+    $('add-keep').onclick = () => submitAdd(true)
+    $('add-copy').onclick = () => { if (addState.editingId) openCopyFrom(addState.editingYm, addState.editingId) }
+    $('add-taginput').onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); addTag(e.target.value) }
+    }
+    $('day-cancel').onclick = closeDaySheet
+    $('day-mask').onclick = closeDaySheet
 
     $('st-prev').onclick = () => loadStats(D.shiftMonth(stState.ym, -1))
     $('st-next').onclick = () => {
