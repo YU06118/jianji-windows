@@ -3,7 +3,7 @@
 
 mod db;
 
-use db::{Category, Record};
+use db::{Budget, Category, Record, RecurringRule};
 use rusqlite::Connection;
 use std::fs;
 use std::path::PathBuf;
@@ -63,6 +63,40 @@ fn delete_category(state: tauri::State<'_, AppState>, id: String) -> Result<(), 
     with_conn(&state, |c| db::delete_category(c, &id))
 }
 
+// ---------- 命令：分类账户（v3 Account，与 categories 同表）----------
+#[tauri::command]
+fn list_accounts(state: tauri::State<'_, AppState>) -> Result<Vec<Category>, String> {
+    with_conn(&state, |c| db::list_categories(c))
+}
+#[tauri::command]
+fn save_account(state: tauri::State<'_, AppState>, account: Category) -> Result<(), String> {
+    with_conn(&state, |c| db::upsert_category(c, &account))
+}
+#[tauri::command]
+fn delete_account(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    with_conn(&state, |c| db::delete_category(c, &id))
+}
+
+// ---------- 命令：预算（v3 Budget，按月存）----------
+#[tauri::command]
+fn list_budgets(state: tauri::State<'_, AppState>) -> Result<Vec<Budget>, String> {
+    with_conn(&state, |c| db::list_budgets(c))
+}
+#[tauri::command]
+fn save_budget(state: tauri::State<'_, AppState>, budget: Budget) -> Result<(), String> {
+    with_conn(&state, |c| db::upsert_budget(c, &budget))
+}
+
+// ---------- 命令：周期记账规则（v3 RecurringRule）----------
+#[tauri::command]
+fn list_recurring(state: tauri::State<'_, AppState>) -> Result<Vec<RecurringRule>, String> {
+    with_conn(&state, |c| db::list_recurring(c))
+}
+#[tauri::command]
+fn save_recurring(state: tauri::State<'_, AppState>, rule: RecurringRule) -> Result<(), String> {
+    with_conn(&state, |c| db::upsert_recurring(c, &rule))
+}
+
 // ---------- 命令：设置（同步码 / 主题 / 提醒）----------
 #[tauri::command]
 fn get_setting(state: tauri::State<'_, AppState>, key: String) -> Result<Option<String>, String> {
@@ -73,27 +107,74 @@ fn set_setting(state: tauri::State<'_, AppState>, key: String, value: String) ->
     with_conn(&state, |c| db::set_setting(c, &key, &value))
 }
 
-// ---------- 命令：备份 / 迁移（Q12/Q22）----------
+// ---------- 命令：备份 / 迁移（统一 v3；旧格式只读兼容）----------
+#[derive(serde::Deserialize, Default)]
+struct V3Payload {
+    #[serde(default)]
+    accounts: Vec<Category>,
+    #[serde(default)]
+    records: Vec<Record>,
+    #[serde(default)]
+    budgets: Vec<Budget>,
+    #[serde(default)]
+    recurring: Vec<RecurringRule>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LegacyPayload {
+    #[serde(default)]
+    records: Vec<Record>,
+    #[serde(default)]
+    categories: Vec<Category>,
+}
+
+fn build_v3_payload(
+    records: Vec<Record>,
+    accounts: Vec<Category>,
+    budgets: Vec<Budget>,
+    recurring: Vec<RecurringRule>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schemaVersion": 3,
+        "exportedAt": chrono::Local::now().to_rfc3339(),
+        "accounts": accounts,
+        "records": records,
+        "budgets": budgets,
+        "recurring": recurring,
+        "settings": {},
+        "goals": []
+    })
+}
+
 #[tauri::command]
 fn export_backup(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let records = db::list_records(&conn, 1).map_err(|e| e.to_string())?;
-    let categories = db::list_categories(&conn).map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "app": "简记", "version": 1,
-        "exportedAt": chrono::Local::now().to_rfc3339(),
-        "records": records, "categories": categories, "settings": {}
-    }))
+    let accounts = db::list_categories(&conn).map_err(|e| e.to_string())?;
+    let budgets = db::list_budgets(&conn).map_err(|e| e.to_string())?;
+    let recurring = db::list_recurring(&conn).map_err(|e| e.to_string())?;
+    Ok(build_v3_payload(records, accounts, budgets, recurring))
 }
 
-/// 解析备份 JSON 并全量替换（导入命令共用）
+/// 解析备份 JSON 并全量替换：v3 走四集合；旧「简记」v1 走 records/categories；其余拒绝。
 fn import_payload(state: &AppState, payload: &str) -> Result<usize, String> {
-    #[derive(serde::Deserialize)]
-    struct Backup { records: Vec<Record>, #[serde(default)] categories: Vec<Category> }
-    let b: Backup = serde_json::from_str(payload).map_err(|e| format!("备份格式无效：{e}"))?;
+    let raw: serde_json::Value = serde_json::from_str(payload).map_err(|e| format!("备份格式无效：{e}"))?;
     let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::replace_all(&mut conn, &b.records, &b.categories).map_err(|e| e.to_string())?;
-    Ok(b.records.len())
+
+    let record_count;
+    if raw.get("schemaVersion").and_then(|v| v.as_i64()) == Some(3) {
+        let b: V3Payload = serde_json::from_value(raw).map_err(|e| format!("v3 备份解析失败：{e}"))?;
+        record_count = b.records.len();
+        db::replace_all(&mut conn, &b.records, &b.accounts, &b.budgets, &b.recurring)
+            .map_err(|e| e.to_string())?;
+    } else if raw.get("records").map(|v| v.is_array()).unwrap_or(false) {
+        let b: LegacyPayload = serde_json::from_value(raw).map_err(|e| format!("旧备份解析失败：{e}"))?;
+        record_count = b.records.len();
+        db::replace_all(&mut conn, &b.records, &b.categories, &[], &[]).map_err(|e| e.to_string())?;
+    } else {
+        return Err("不支持的备份格式（需要简记 v3 JSON 或旧版备份）".to_string());
+    }
+    Ok(record_count)
 }
 
 #[tauri::command]
@@ -112,12 +193,10 @@ fn import_backup_from(state: tauri::State<'_, AppState>, path: String) -> Result
 fn save_backup_to(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let records = db::list_records(&conn, 1).map_err(|e| e.to_string())?;
-    let categories = db::list_categories(&conn).map_err(|e| e.to_string())?;
-    let obj = serde_json::json!({
-        "app": "简记", "version": 1,
-        "exportedAt": chrono::Local::now().to_rfc3339(),
-        "records": records, "categories": categories, "settings": {}
-    });
+    let accounts = db::list_categories(&conn).map_err(|e| e.to_string())?;
+    let budgets = db::list_budgets(&conn).map_err(|e| e.to_string())?;
+    let recurring = db::list_recurring(&conn).map_err(|e| e.to_string())?;
+    let obj = build_v3_payload(records, accounts, budgets, recurring);
     fs::write(&path, serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
@@ -228,7 +307,7 @@ fn main() {
             fs::create_dir_all(&appdata).expect("create app data dir");
             fs::create_dir_all(db::images_dir(&appdata)).expect("create images dir");
             let conn = Connection::open(db::db_path(&appdata)).expect("open sqlite");
-            db::init(&conn).expect("init db");
+            db::init(&conn, &appdata).expect("init db");
             app.manage(AppState { conn: Mutex::new(conn), appdata });
             app.manage(UpdaterState { pending: Mutex::new(None) });
 
@@ -269,6 +348,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_records, save_record, trash_record, purge_trash,
             list_categories, save_category, delete_category,
+            list_accounts, save_account, delete_account,
+            list_budgets, save_budget,
+            list_recurring, save_recurring,
             get_setting, set_setting,
             export_backup, import_backup, import_backup_from, save_backup_to,
             save_image, data_dir,

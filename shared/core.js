@@ -148,7 +148,7 @@ function toCSV(records, categories) {
   return [head].concat(rows).join('\r\n')
 }
 
-/** 生成 JSON 备份文件对象（Q12/Q22 三端互通） */
+/** 生成 JSON 备份文件对象（旧 v1，仅保留读入兼容；新导出走 v3） */
 function makeBackup(records, categories, recurring, settings) {
   return {
     app: '简记',
@@ -161,9 +161,368 @@ function makeBackup(records, categories, recurring, settings) {
   }
 }
 
+// ============================================================================
+// 简记备份 v3 契约（与小程序 types/index.d.ts、import.service.ts、migration.ts 同口径）
+// 金额整数「分」；日期 YYYY-MM-DD；删除用 isDeleted 墓碑；未知顶层字段忽略。
+// ============================================================================
+
+var V3_SCHEMA_VERSION = 3
+
+function isRecord(value) { return typeof value === 'object' && value !== null && !Array.isArray(value) }
+function isDateStr(v) {
+  var s = String(v || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  var y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)), d = Number(s.slice(8, 10))
+  if (y < 2000 || y > 2100) return false
+  if (m < 1 || m > 12) return false
+  return d >= 1 && d <= new Date(y, m, 0).getDate()
+}
+function isMonthKey(v) {
+  var s = String(v || '')
+  if (!/^\d{4}-\d{2}$/.test(s)) return false
+  var y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7))
+  return y >= 2000 && y <= 2100 && m >= 1 && m <= 12
+}
+function safeInt(v) { return Number.isSafeInteger(v) ? v : 0 }
+
+/** 标签清洗：trim、去空、去重、单标签 ≤8 字、最多 5 个（utils/tags.ts 同口径） */
+function normalizeTags(input) {
+  var source = Array.isArray(input)
+    ? input
+    : (typeof input === 'string' ? input.split(/[,，\s]+/) : [])
+  var result = []
+  for (var i = 0; i < source.length; i++) {
+    var item = source[i]
+    if (typeof item !== 'string') continue
+    var tag = item.trim().slice(0, 8)
+    if (!tag || result.indexOf(tag) >= 0) continue
+    result.push(tag)
+    if (result.length >= 5) break
+  }
+  return result
+}
+
+/** 历史标签按使用频次排序供选择（utils/tags.ts 同口径） */
+function collectHistoryTags(records, limit) {
+  var max = limit === undefined ? 20 : limit
+  var counts = {}
+  ;(records || []).forEach(function (r) {
+    if (r && r.isDeleted) return
+    normalizeTags(r && r.tags).forEach(function (tag) {
+      counts[tag] = (counts[tag] || 0) + 1
+    })
+  })
+  return Object.keys(counts).sort(function (a, b) {
+    return counts[b] - counts[a] || a.localeCompare(b)
+  }).slice(0, Math.max(0, max))
+}
+
+function stampFromMs(ms) { return new Date(ms || Date.now()).toISOString() }
+
+function normalizeAccount(input) {
+  var p = input || {}
+  var now = new Date().toISOString()
+  return {
+    _id: typeof p._id === 'string' ? p._id : '',
+    name: typeof p.name === 'string' ? p.name : '未分类',
+    type: p.type === 'income' ? 'income' : 'expense',
+    icon: typeof p.icon === 'string' ? p.icon : 'circle',
+    color: typeof p.color === 'string' ? p.color : '#6B4EFF',
+    sortOrder: typeof p.sortOrder === 'number' ? p.sortOrder : 0,
+    builtIn: p.builtIn === true,
+    isDeleted: p.isDeleted === true,
+    createdAt: p.createdAt || now,
+    updatedAt: p.updatedAt || now,
+    parentId: (typeof p.parentId === 'string' && p.parentId.length > 0) ? p.parentId : null
+  }
+}
+
+function normalizeRecord(input) {
+  var p = input || {}
+  var now = Date.now()
+  var updatedMs = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+  var createdMs = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+  return {
+    _id: typeof p._id === 'string' ? p._id : '',
+    accountId: typeof p.accountId === 'string' ? p.accountId : '',
+    type: p.type === 'income' ? 'income' : 'expense',
+    amountInCents: safeInt(p.amountInCents),
+    note: typeof p.note === 'string' ? p.note : '',
+    date: typeof p.date === 'string' ? p.date : '',
+    images: Array.isArray(p.images) ? p.images.filter(function (x) { return typeof x === 'string' }) : [],
+    tags: normalizeTags(p.tags),
+    isDeleted: p.isDeleted === true,
+    createdAt: p.createdAt || stampFromMs(createdMs),
+    updatedAt: p.updatedAt || stampFromMs(updatedMs),
+    createdAtMs: createdMs,
+    updatedAtMs: updatedMs
+  }
+}
+
+function normalizeBudget(input) {
+  var p = input || {}
+  var now = Date.now()
+  var updatedMs = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+  var createdMs = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+  return {
+    _id: typeof p._id === 'string' ? p._id : '',
+    month: typeof p.month === 'string' ? p.month : '',
+    accountId: typeof p.accountId === 'string' ? p.accountId : null,
+    amountInCents: safeInt(p.amountInCents),
+    isDeleted: p.isDeleted === true,
+    createdAt: p.createdAt || stampFromMs(createdMs),
+    updatedAt: p.updatedAt || stampFromMs(updatedMs),
+    createdAtMs: createdMs,
+    updatedAtMs: updatedMs
+  }
+}
+
+function normalizeRecurringRule(input) {
+  var p = input || {}
+  var now = Date.now()
+  var updatedMs = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+  var createdMs = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+  var rawDay = Number(p.dayOfMonth)
+  var day = Number.isFinite(rawDay) ? Math.min(31, Math.max(1, Math.round(rawDay))) : 1
+  return {
+    _id: typeof p._id === 'string' ? p._id : '',
+    type: p.type === 'income' ? 'income' : 'expense',
+    accountId: typeof p.accountId === 'string' ? p.accountId : '',
+    amountInCents: safeInt(p.amountInCents),
+    note: typeof p.note === 'string' ? p.note : '',
+    dayOfMonth: day,
+    startMonth: typeof p.startMonth === 'string' ? p.startMonth : '',
+    endMonth: (typeof p.endMonth === 'string' && /^\d{4}-\d{2}$/.test(p.endMonth)) ? p.endMonth : null,
+    enabled: p.enabled !== false,
+    isDeleted: p.isDeleted === true,
+    createdAt: p.createdAt || stampFromMs(createdMs),
+    updatedAt: p.updatedAt || stampFromMs(updatedMs),
+    createdAtMs: createdMs,
+    updatedAtMs: updatedMs
+  }
+}
+
+/** v3 备份校验（import.service.ts 同口径）：返回 valid/errors 与归一化后的四集合 */
+function validateBackupV3(payload) {
+  var errors = []
+  var empty = { valid: false, errors: errors, accounts: [], records: [], budgets: [], recurring: [] }
+  if (!isRecord(payload)) { errors.push('根节点必须是对象'); return empty }
+  var accounts = Array.isArray(payload.accounts) ? payload.accounts : []
+  var records = Array.isArray(payload.records) ? payload.records : []
+  var budgets = Array.isArray(payload.budgets) ? payload.budgets : []
+  var recurring = Array.isArray(payload.recurring) ? payload.recurring : []
+  if (!Array.isArray(payload.accounts)) errors.push('accounts 必须是数组')
+  if (!Array.isArray(payload.records)) errors.push('records 必须是数组')
+  if (!Array.isArray(payload.budgets)) errors.push('budgets 必须是数组')
+  if (payload.recurring !== undefined && !Array.isArray(payload.recurring)) errors.push('recurring 必须是数组')
+
+  var seenIds = {}
+  accounts.forEach(function (a, i) {
+    if (!a || typeof a._id !== 'string' || a._id === '') errors.push('accounts[' + i + '] 缺少 _id')
+    if (a && typeof a.name !== 'string') errors.push('accounts[' + i + '].name 非法')
+    if (a && a.type !== 'income' && a.type !== 'expense') errors.push('accounts[' + i + '].type 非法')
+    if (a) {
+      if (seenIds[a._id]) errors.push('accounts[' + i + '] 存在重复 _id')
+      seenIds[a._id] = true
+    }
+  })
+
+  var recordIds = {}
+  records.forEach(function (r, i) {
+    if (!r || typeof r._id !== 'string' || r._id === '') errors.push('records[' + i + '] 缺少 _id')
+    if (r && r.type !== 'income' && r.type !== 'expense') errors.push('records[' + i + '].type 非法')
+    if (r && !Number.isSafeInteger(r.amountInCents)) errors.push('records[' + i + '].amountInCents 非法')
+    if (r && typeof r.date !== 'string') errors.push('records[' + i + '].date 非法')
+    else if (r && !isDateStr(r.date)) errors.push('records[' + i + '].date 不是合法日期')
+    if (r && !Array.isArray(r.images)) errors.push('records[' + i + '].images 非法')
+    if (r && r.tags !== undefined && !Array.isArray(r.tags)) errors.push('records[' + i + '].tags 非法')
+    if (r) {
+      if (recordIds[r._id]) errors.push('records[' + i + '] 存在重复 _id')
+      recordIds[r._id] = true
+    }
+  })
+
+  budgets.forEach(function (b, i) {
+    if (!b || typeof b.month !== 'string' || !/^\d{4}-\d{2}$/.test(b.month)) errors.push('budgets[' + i + '].month 非法')
+    if (b && !Number.isSafeInteger(b.amountInCents)) errors.push('budgets[' + i + '].amountInCents 非法')
+  })
+
+  var recurringIds = {}
+  recurring.forEach(function (rule, i) {
+    if (!rule || typeof rule._id !== 'string' || rule._id === '') errors.push('recurring[' + i + '] 缺少 _id')
+    if (rule && rule.type !== 'income' && rule.type !== 'expense') errors.push('recurring[' + i + '].type 非法')
+    if (rule && !Number.isSafeInteger(rule.amountInCents)) errors.push('recurring[' + i + '].amountInCents 非法')
+    if (rule && (!Number.isInteger(rule.dayOfMonth) || rule.dayOfMonth < 1 || rule.dayOfMonth > 31)) errors.push('recurring[' + i + '].dayOfMonth 非法')
+    if (rule && typeof rule.startMonth !== 'string') errors.push('recurring[' + i + '].startMonth 非法')
+    if (rule) {
+      if (recurringIds[rule._id]) errors.push('recurring[' + i + '] 存在重复 _id')
+      recurringIds[rule._id] = true
+    }
+  })
+
+  return {
+    valid: errors.length === 0,
+    errors: errors,
+    accounts: accounts.map(normalizeAccount),
+    records: records.map(normalizeRecord),
+    budgets: budgets.map(normalizeBudget),
+    recurring: recurring.map(normalizeRecurringRule)
+  }
+}
+
+/** 构造 v3 备份对象（settings/goals 为桌面端扩展字段，小程序侧忽略） */
+function buildBackupV3(data) {
+  var d = data || {}
+  return {
+    schemaVersion: V3_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    accounts: (d.accounts || []).map(normalizeAccount),
+    records: (d.records || []).map(normalizeRecord),
+    budgets: (d.budgets || []).map(normalizeBudget),
+    recurring: (d.recurring || []).map(normalizeRecurringRule),
+    settings: d.settings && typeof d.settings === 'object' ? d.settings : {},
+    goals: Array.isArray(d.goals) ? d.goals : []
+  }
+}
+
+// ---------- 旧格式 → v3 记录/分类 转换 ----------
+
+/** 旧 mama-ledger 记录（元）→ v3 记录（分） */
+function legacyRecordToV3(r) {
+  var p = r || {}
+  var ts = Number(p.ts) || Date.now()
+  var amount = Number(p.amount) > 0 ? toCents(p.amount) : 0
+  return {
+    _id: String(p.id || ''),
+    accountId: String(p.cat || ''),
+    type: p.type === 'income' ? 'income' : 'expense',
+    amountInCents: amount,
+    note: String(p.note || ''),
+    date: String(p.date || ''),
+    images: p.image ? [String(p.image)] : [],
+    tags: [],
+    isDeleted: p.deleted === 1 || p.deleted === true,
+    createdAt: stampFromMs(ts),
+    updatedAt: stampFromMs(ts),
+    createdAtMs: ts,
+    updatedAtMs: ts
+  }
+}
+
+/** 旧 Rust 备份记录（Rust Record 形态，分）→ v3 记录 */
+function rustRecordToV3(r) {
+  var p = r || {}
+  var ts = Number(p.ts) || Date.now()
+  return {
+    _id: String(p.id || ''),
+    accountId: String(p.cat || ''),
+    type: p.kind === 'income' ? 'income' : 'expense',
+    amountInCents: safeInt(p.amount),
+    note: String(p.note || ''),
+    date: String(p.date || ''),
+    images: p.image ? [String(p.image)] : [],
+    tags: [],
+    isDeleted: p.deleted === 1 || p.deleted === true,
+    createdAt: stampFromMs(ts),
+    updatedAt: stampFromMs(ts),
+    createdAtMs: ts,
+    updatedAtMs: ts
+  }
+}
+
+/** 旧分类 → v3 Account */
+function legacyCategoryToV3(c) {
+  var p = c || {}
+  return normalizeAccount({
+    _id: p.id, name: p.name, type: p.kind || p.type,
+    icon: p.icon, color: p.color,
+    builtIn: p.custom === 0 || p.custom === false,
+    parentId: null
+  })
+}
+
+/**
+ * 解析备份文本：先判 v3，再回落旧 mama-ledger / 旧「简记」v1。
+ * 返回 { ok, format, accounts, records, budgets, recurring, settings, goals, msg, dropped }
+ */
+function parseBackup(text) {
+  var raw = String(text === null || text === undefined ? '' : text)
+  if (!raw.trim()) return { ok: false, msg: '没读到内容，请先选择备份文件' }
+  var data
+  try { data = JSON.parse(raw) } catch (e) { return { ok: false, msg: '文本格式不对，请检查备份是否完整' } }
+  if (!isRecord(data)) return { ok: false, msg: '这不是简记的备份内容' }
+
+  // v3：schemaVersion === 3
+  if (data.schemaVersion === V3_SCHEMA_VERSION) {
+    var v = validateBackupV3(data)
+    if (!v.valid) return { ok: false, msg: v.errors.join('；') }
+    return {
+      ok: true, format: 'v3',
+      accounts: v.accounts, records: v.records, budgets: v.budgets, recurring: v.recurring,
+      settings: data.settings && typeof data.settings === 'object' ? data.settings : {},
+      goals: Array.isArray(data.goals) ? data.goals : [],
+      msg: '已恢复 ' + v.records.length + ' 笔记录', dropped: 0
+    }
+  }
+
+  // 旧 mama-ledger：{ app:'mama-ledger', months: { 'YYYY-MM': [记录...] }, goals, settings }
+  if (data.app === 'mama-ledger') {
+    if (!data.months || typeof data.months !== 'object' || Array.isArray(data.months)) {
+      return { ok: false, msg: '备份里没有找到账目数据' }
+    }
+    var records = []
+    var dropped = 0
+    Object.keys(data.months).forEach(function (ym) {
+      if (!isMonthKey(ym)) return
+      var list = Array.isArray(data.months[ym]) ? data.months[ym] : []
+      list.forEach(function (r) {
+        var rec = legacyRecordToV3(r)
+        if (rec._id && rec.date && rec.amountInCents > 0) records.push(rec)
+        else dropped++
+      })
+    })
+    return {
+      ok: true, format: 'mama-ledger',
+      accounts: [], records: records, budgets: [], recurring: [],
+      settings: data.settings && typeof data.settings === 'object' ? data.settings : {},
+      goals: Array.isArray(data.goals) ? data.goals : [],
+      msg: '已恢复 ' + records.length + ' 笔记录' + (dropped ? '（跳过 ' + dropped + ' 条异常数据）' : ''),
+      dropped: dropped
+    }
+  }
+
+  // 旧「简记」v1：{ app:'简记', records: Rust Record[], categories: Category[], settings }
+  if (data.app === '简记' && Array.isArray(data.records)) {
+    var recs = []
+    var drop = 0
+    data.records.forEach(function (r) {
+      var rec = rustRecordToV3(r)
+      if (rec._id && rec.date && rec.amountInCents >= 0) recs.push(rec)
+      else drop++
+    })
+    var cats = Array.isArray(data.categories) ? data.categories.map(legacyCategoryToV3) : []
+    return {
+      ok: true, format: 'jianji-v1',
+      accounts: cats, records: recs, budgets: [], recurring: [],
+      settings: data.settings && typeof data.settings === 'object' ? data.settings : {},
+      goals: [],
+      msg: '已恢复 ' + recs.length + ' 笔记录' + (drop ? '（跳过 ' + drop + ' 条异常数据）' : ''),
+      dropped: drop
+    }
+  }
+
+  return { ok: false, msg: '这不是简记的备份内容（不支持的备份格式）' }
+}
+
 module.exports = {
   toCents, toYuan, sumYuan, fmt,
   monthKey, yearKey, inRange,
   filterRecords, summarize, trendSeries, heatmap,
-  csvCell, toCSV, makeBackup
+  csvCell, toCSV, makeBackup,
+  // v3
+  V3_SCHEMA_VERSION,
+  normalizeTags, collectHistoryTags,
+  normalizeAccount, normalizeRecord, normalizeBudget, normalizeRecurringRule,
+  validateBackupV3, buildBackupV3, parseBackup,
+  legacyRecordToV3, rustRecordToV3, legacyCategoryToV3
 }

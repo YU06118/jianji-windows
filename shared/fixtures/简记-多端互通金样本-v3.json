@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 3,
+  "accounts": [
+    {
+      "_id": "preset-0",
+      "name": "餐饮",
+      "type": "expense",
+      "icon": "🍜",
+      "color": "#E8836A",
+      "sortOrder": 0,
+      "builtIn": true,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "parentId": null
+    },
+    {
+      "_id": "acc-test-coffee",
+      "name": "咖啡",
+      "type": "expense",
+      "icon": "☕",
+      "color": "#6B4EFF",
+      "sortOrder": 1,
+      "builtIn": false,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "parentId": "preset-0"
+    },
+    {
+      "_id": "preset-8",
+      "name": "工资",
+      "type": "income",
+      "icon": "💰",
+      "color": "#4CBFA3",
+      "sortOrder": 8,
+      "builtIn": true,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "parentId": null
+    }
+  ],
+  "records": [
+    {
+      "_id": "rec-test-coffee-1",
+      "accountId": "acc-test-coffee",
+      "type": "expense",
+      "amountInCents": 2800,
+      "note": "美式",
+      "date": "2026-12-20",
+      "images": [],
+      "tags": ["咖啡", "工作日"],
+      "isDeleted": false,
+      "createdAt": "2026-12-20T08:00:00.000Z",
+      "updatedAt": "2026-12-20T08:00:00.000Z",
+      "createdAtMs": 1797753600000,
+      "updatedAtMs": 1797753600000
+    },
+    {
+      "_id": "rec-test-salary-1",
+      "accountId": "preset-8",
+      "type": "income",
+      "amountInCents": 500000,
+      "note": "12月工资",
+      "date": "2026-12-15",
+      "images": [],
+      "tags": [],
+      "isDeleted": false,
+      "createdAt": "2026-12-15T09:00:00.000Z",
+      "updatedAt": "2026-12-15T09:00:00.000Z",
+      "createdAtMs": 1797321600000,
+      "updatedAtMs": 1797321600000
+    },
+    {
+      "_id": "rec-test-deleted-1",
+      "accountId": "preset-0",
+      "type": "expense",
+      "amountInCents": 1500,
+      "note": "已删除样例",
+      "date": "2026-12-18",
+      "images": [],
+      "tags": [],
+      "isDeleted": true,
+      "createdAt": "2026-12-18T12:00:00.000Z",
+      "updatedAt": "2026-12-18T12:00:00.000Z",
+      "createdAtMs": 1797580800000,
+      "updatedAtMs": 1797580800000
+    }
+  ],
+  "budgets": [
+    {
+      "_id": "bud-test-total-202612",
+      "month": "2026-12",
+      "accountId": null,
+      "amountInCents": 500000,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "createdAtMs": 1796083200000,
+      "updatedAtMs": 1796083200000
+    },
+    {
+      "_id": "bud-test-food-202612",
+      "month": "2026-12",
+      "accountId": "preset-0",
+      "amountInCents": 120000,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "createdAtMs": 1796083200000,
+      "updatedAtMs": 1796083200000
+    }
+  ],
+  "recurring": [
+    {
+      "_id": "rule-test-rent-1",
+      "type": "expense",
+      "accountId": "preset-0",
+      "amountInCents": 150000,
+      "note": "房租",
+      "dayOfMonth": 5,
+      "startMonth": "2027-01",
+      "endMonth": null,
+      "enabled": true,
+      "isDeleted": false,
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z",
+      "createdAtMs": 1796083200000,
+      "updatedAtMs": 1796083200000
+    }
+  ]
+}

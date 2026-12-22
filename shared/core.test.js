@@ -59,6 +59,104 @@ t('备份结构完整', () => {
   assert.strictEqual(b.app, '简记'); assert.strictEqual(b.version, 1); assert.strictEqual(b.records.length, 4)
 })
 
+console.log('=== v3 备份契约（附录 A 金样本）===')
+const fs = require('fs')
+const path = require('path')
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '简记-多端互通金样本-v3.json'), 'utf8'))
+
+const parsed = core.parseBackup(JSON.stringify(fixture))
+t('金样本解析成功', () => {
+  assert.ok(parsed.ok, parsed.msg)
+  assert.strictEqual(parsed.format, 'v3')
+})
+
+const visible = parsed.records.filter(r => !r.isDeleted)
+t('可见记录 2 笔、含墓碑共 3 笔', () => {
+  assert.strictEqual(visible.length, 2)
+  assert.strictEqual(parsed.records.length, 3)
+})
+
+t('支出 28.00、收入 5000.00、结余 4972.00', () => {
+  const exp = visible.filter(r => r.type === 'expense').reduce((s, r) => s + r.amountInCents, 0)
+  const inc = visible.filter(r => r.type === 'income').reduce((s, r) => s + r.amountInCents, 0)
+  assert.strictEqual(core.toYuan(exp), 28)
+  assert.strictEqual(core.toYuan(inc), 5000)
+  assert.strictEqual(core.toYuan(inc - exp), 4972)
+})
+
+t('记录标签与二级分类父子关系', () => {
+  const coffee = parsed.records.find(r => r._id === 'rec-test-coffee-1')
+  assert.deepStrictEqual(coffee.tags, ['咖啡', '工作日'])
+  const coffeeCat = parsed.accounts.find(a => a._id === 'acc-test-coffee')
+  assert.strictEqual(coffeeCat.parentId, 'preset-0')
+})
+
+t('预算 2 条、周期规则 1 条', () => {
+  assert.strictEqual(parsed.budgets.length, 2)
+  assert.strictEqual(parsed.recurring.length, 1)
+  assert.strictEqual(parsed.recurring[0].startMonth, '2027-01')
+})
+
+t('周期规则开始月为未来，导入当天不触发记账', () => {
+  const rule = parsed.recurring[0]
+  assert.ok(rule.startMonth > core.monthKey(new Date().toISOString()))
+})
+
+t('导出 v3 再解析回读一致', () => {
+  const backup = core.buildBackupV3(parsed)
+  assert.strictEqual(backup.schemaVersion, 3)
+  const back = core.parseBackup(JSON.stringify(backup))
+  assert.ok(back.ok)
+  assert.strictEqual(back.records.length, parsed.records.length)
+  assert.strictEqual(back.accounts.length, parsed.accounts.length)
+  assert.strictEqual(back.budgets.length, parsed.budgets.length)
+  assert.strictEqual(back.recurring.length, parsed.recurring.length)
+  const a = back.records.find(r => r._id === 'rec-test-coffee-1')
+  assert.deepStrictEqual(a.tags, ['咖啡', '工作日'])
+  assert.strictEqual(a.amountInCents, 2800)
+})
+
+t('旧 mama-ledger 备份仍可读入', () => {
+  const legacy = {
+    app: 'mama-ledger', version: 1,
+    months: { '2026-11': [
+      { id: 'r1', type: 'expense', amount: 12.5, cat: 'food', note: '午饭', date: '2026-11-17', ts: 1797580800000 },
+      { id: 'r2', type: 'income', amount: 8000, cat: 'salary', note: '工资', date: '2026-11-15', ts: 1797321600000 }
+    ]},
+    goals: [], settings: {}
+  }
+  const r = core.parseBackup(JSON.stringify(legacy))
+  assert.ok(r.ok, r.msg)
+  assert.strictEqual(r.format, 'mama-ledger')
+  assert.strictEqual(r.records.length, 2)
+  const exp = r.records.filter(x => x.type === 'expense').reduce((s, x) => s + x.amountInCents, 0)
+  assert.strictEqual(core.toYuan(exp), 12.5)
+})
+
+t('旧「简记」v1 备份（Rust 记录形态）仍可读入', () => {
+  const old = {
+    app: '简记', version: 1,
+    records: [{ id: 'r1', kind: 'expense', amount: 3850, cat: 'food', note: '午餐', date: '2026-11-17', ts: 1797580800000, image: '', deleted: 0 }],
+    categories: [{ id: 'food', name: '餐饮', kind: 'expense', icon: '🍜', color: '#E8836A', custom: 0 }],
+    settings: {}
+  }
+  const r = core.parseBackup(JSON.stringify(old))
+  assert.ok(r.ok, r.msg)
+  assert.strictEqual(r.format, 'jianji-v1')
+  assert.strictEqual(r.records[0].amountInCents, 3850)
+  assert.strictEqual(r.accounts[0].builtIn, true)
+})
+
+t('非法格式被拒绝', () => {
+  const r = core.parseBackup('{"foo":1}')
+  assert.strictEqual(r.ok, false)
+})
+
+t('标签清洗：去空去重截断到 8 字、最多 5 个', () => {
+  assert.deepStrictEqual(core.normalizeTags([' 咖啡 ', '咖啡', '工作日', '一二三四五六七八九十', 'a', 'b', 'c', 'd', 'e', 'f']),
+    ['咖啡', '工作日', '一二三四五六七八', 'a', 'b'])
+})
+
 console.log('\n==============================================')
 console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项')
 console.log('==============================================')

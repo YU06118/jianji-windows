@@ -460,7 +460,11 @@
     }
   }
 
-  let _months = {}          // { 'YYYY-MM': [记录...] }，记录为小程序口径 {id,type,amount(元),cat,note,date,ts}
+  let _months = {}          // { 'YYYY-MM': [记录...] }，记录为小程序口径 {id,type,amount(元),cat,note,date,ts,tags}
+  let _trashed = {}         // 墓碑记录 { id: 记录 }，导出 v3 时一并带出
+  let _accounts = []        // v3 Account[]
+  let _budgets = []         // v3 Budget[]
+  let _recurring = []       // v3 RecurringRule[]
   let _settings = null
   let _goals = []
   let _meta = {}
@@ -482,24 +486,331 @@
     return ok
   }
 
+  /* ---- 标签清洗（utils/tags.ts 同口径）：trim、去空、去重、≤8 字、最多 5 个 ---- */
+  function normalizeTags(input) {
+    const source = Array.isArray(input) ? input
+      : (typeof input === 'string' ? input.split(/[,，\s]+/) : [])
+    const out = []
+    for (let i = 0; i < source.length; i++) {
+      if (typeof source[i] !== 'string') continue
+      const tag = source[i].trim().slice(0, 8)
+      if (!tag || out.indexOf(tag) >= 0) continue
+      out.push(tag)
+      if (out.length >= 5) break
+    }
+    return out
+  }
+
   /* ---- 记录：小程序口径 ↔ SQLite 口径 ---- */
   function toDb(r) {
     return {
       id: r.id, kind: r.type, amount: M.toCents(r.amount),
       cat: r.cat, note: r.note || '', date: r.date,
-      ts: r.ts || Date.now(), image: '', deleted: 0
+      ts: r.ts || Date.now(), image: r.image || '', deleted: r.deleted ? 1 : 0,
+      tags: JSON.stringify(Array.isArray(r.tags) ? r.tags : []),
+      createdAtMs: r.createdAtMs || r.ts || Date.now(),
+      updatedAtMs: r.updatedAtMs || r.ts || Date.now()
     }
   }
-  function fromDb(r) {
-    if (r.deleted) return null
+  function fromDbRow(r) {
     const type = r.kind === 'income' ? 'income' : 'expense'
+    let tags = []
+    if (typeof r.tags === 'string' && r.tags) {
+      try { const p = JSON.parse(r.tags); if (Array.isArray(p)) tags = p.map(String) } catch (e) { tags = [] }
+    } else if (Array.isArray(r.tags)) tags = r.tags.map(String)
+    const ts = S.cleanTs(r.ts, r.date)
     return {
       id: r.id, type: type, amount: M.toYuan(r.amount),
-      cat: S.cleanCat(r.cat, type),
+      cat: S.cleanCat(r.cat, type), accountId: r.cat,
       note: S.cleanText(r.note, LIMITS.NOTE),
       date: S.isDateStr(r.date) ? r.date : D.today(),
-      ts: S.cleanTs(r.ts, r.date)
+      ts: ts, tags: normalizeTags(tags),
+      deleted: r.deleted ? true : false,
+      createdAtMs: Number(r.createdAtMs) || ts,
+      updatedAtMs: Number(r.updatedAtMs) || ts
     }
+  }
+  function fromDb(r) { return r.deleted ? null : fromDbRow(r) }
+
+  /* v3 记录 → SQLite 记录（导入写库用） */
+  function v3RecordToDb(rec) {
+    const ts = Number(rec.createdAtMs) || Date.now()
+    return {
+      id: rec._id, kind: rec.type, amount: rec.amountInCents,
+      cat: rec.accountId, note: rec.note || '', date: rec.date,
+      ts: ts, image: (rec.images && rec.images[0]) || '',
+      deleted: rec.isDeleted ? 1 : 0,
+      tags: JSON.stringify(normalizeTags(rec.tags)),
+      createdAtMs: Number(rec.createdAtMs) || ts,
+      updatedAtMs: Number(rec.updatedAtMs) || ts
+    }
+  }
+  /* SQLite category 行 → v3 Account */
+  function dbRowToAccount(c) {
+    return {
+      _id: c.id, name: c.name, type: c.kind, icon: c.icon, color: c.color,
+      sortOrder: Number(c.sortOrder) || 0, builtIn: c.custom === 0,
+      isDeleted: !!c.isDeleted, createdAt: c.createdAt || '', updatedAt: c.updatedAt || '',
+      parentId: c.parentId || null
+    }
+  }
+  /* SQLite budget 行 → v3 Budget */
+  function dbRowToBudget(b) {
+    const ms = Number(b.createdAtMs) || 0
+    return {
+      _id: b.id, month: b.month, accountId: b.accountId || null,
+      amountInCents: Number(b.amount) || 0, isDeleted: !!b.isDeleted,
+      createdAt: b.createdAt || new Date(ms).toISOString(),
+      updatedAt: b.updatedAt || new Date(ms).toISOString(),
+      createdAtMs: ms, updatedAtMs: Number(b.updatedAtMs) || ms
+    }
+  }
+  /* SQLite recurring 行 → v3 RecurringRule */
+  function dbRowToRule(r) {
+    const ms = Number(r.createdAtMs) || 0
+    return {
+      _id: r.id, type: r.kind, accountId: r.accountId,
+      amountInCents: Number(r.amount) || 0, note: r.note || '',
+      dayOfMonth: Number(r.dayOfMonth) || 1, startMonth: r.startMonth,
+      endMonth: r.endMonth || null, enabled: r.enabled !== 0, isDeleted: !!r.isDeleted,
+      createdAt: r.createdAt || new Date(ms).toISOString(),
+      updatedAt: r.updatedAt || new Date(ms).toISOString(),
+      createdAtMs: ms, updatedAtMs: Number(r.updatedAtMs) || ms
+    }
+  }
+  /* v3 Budget → SQLite budget 行 */
+  function v3BudgetToDb(b) {
+    const now = Date.now()
+    const ms = Number(b.createdAtMs) || now
+    return {
+      id: b._id, month: b.month, accountId: b.accountId || null,
+      amount: b.amountInCents, isDeleted: b.isDeleted ? 1 : 0,
+      createdAt: b.createdAt || new Date(ms).toISOString(),
+      updatedAt: b.updatedAt || new Date(ms).toISOString(),
+      createdAtMs: ms, updatedAtMs: Number(b.updatedAtMs) || ms
+    }
+  }
+  /* v3 RecurringRule → SQLite recurring_rules 行 */
+  function v3RuleToDb(r) {
+    const now = Date.now()
+    const ms = Number(r.createdAtMs) || now
+    return {
+      id: r._id, kind: r.type, accountId: r.accountId, amount: r.amountInCents,
+      note: r.note || '', dayOfMonth: r.dayOfMonth, startMonth: r.startMonth,
+      endMonth: r.endMonth || null, enabled: r.enabled !== false ? 1 : 0,
+      isDeleted: r.isDeleted ? 1 : 0,
+      createdAt: r.createdAt || new Date(ms).toISOString(),
+      updatedAt: r.updatedAt || new Date(ms).toISOString(),
+      createdAtMs: ms, updatedAtMs: Number(r.updatedAtMs) || ms
+    }
+  }
+  /* v3 Account → SQLite category 行 */
+  function v3AccountToDb(a) {
+    return {
+      id: a._id, name: a.name, kind: a.type, icon: a.icon, color: a.color,
+      custom: a.builtIn ? 0 : 1, parentId: a.parentId || null,
+      sortOrder: Number(a.sortOrder) || 0, isDeleted: a.isDeleted ? 1 : 0,
+      createdAt: a.createdAt || new Date(tsNow()).toISOString(),
+      updatedAt: a.updatedAt || new Date(tsNow()).toISOString()
+    }
+  }
+  function tsNow() { return Date.now() }
+
+  /* 内部记录 → v3 记录（导出用） */
+  function internalToV3(r) {
+    const ms = Number(r.createdAtMs) || Number(r.ts) || Date.now()
+    const upd = Number(r.updatedAtMs) || Number(r.ts) || ms
+    return {
+      _id: r.id, accountId: r.cat, type: r.type, amountInCents: M.toCents(r.amount),
+      note: r.note || '', date: r.date, images: r.image ? [r.image] : [],
+      tags: normalizeTags(r.tags), isDeleted: !!r.deleted,
+      createdAt: new Date(ms).toISOString(), updatedAt: new Date(upd).toISOString(),
+      createdAtMs: ms, updatedAtMs: upd
+    }
+  }
+
+  function isObj(v) { return typeof v === 'object' && v !== null && !Array.isArray(v) }
+  function safeInt(v) { return Number.isSafeInteger(v) ? v : 0 }
+
+  function normalizeV3Account(p) {
+    const now = new Date().toISOString()
+    return {
+      _id: typeof p._id === 'string' ? p._id : '',
+      name: typeof p.name === 'string' ? p.name : '未分类',
+      type: p.type === 'income' ? 'income' : 'expense',
+      icon: typeof p.icon === 'string' ? p.icon : 'circle',
+      color: typeof p.color === 'string' ? p.color : '#6B4EFF',
+      sortOrder: typeof p.sortOrder === 'number' ? p.sortOrder : 0,
+      builtIn: p.builtIn === true, isDeleted: p.isDeleted === true,
+      createdAt: p.createdAt || now, updatedAt: p.updatedAt || now,
+      parentId: (typeof p.parentId === 'string' && p.parentId.length > 0) ? p.parentId : null
+    }
+  }
+  function normalizeV3Record(p) {
+    const now = Date.now()
+    const upd = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+    const cre = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+    return {
+      _id: typeof p._id === 'string' ? p._id : '',
+      accountId: typeof p.accountId === 'string' ? p.accountId : '',
+      type: p.type === 'income' ? 'income' : 'expense',
+      amountInCents: safeInt(p.amountInCents),
+      note: typeof p.note === 'string' ? p.note : '',
+      date: typeof p.date === 'string' ? p.date : '',
+      images: Array.isArray(p.images) ? p.images.filter(function (x) { return typeof x === 'string' }) : [],
+      tags: normalizeTags(p.tags), isDeleted: p.isDeleted === true,
+      createdAt: p.createdAt || new Date(cre).toISOString(),
+      updatedAt: p.updatedAt || new Date(upd).toISOString(),
+      createdAtMs: cre, updatedAtMs: upd
+    }
+  }
+  function normalizeV3Budget(p) {
+    const now = Date.now()
+    const upd = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+    const cre = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+    return {
+      _id: typeof p._id === 'string' ? p._id : '',
+      month: typeof p.month === 'string' ? p.month : '',
+      accountId: typeof p.accountId === 'string' ? p.accountId : null,
+      amountInCents: safeInt(p.amountInCents), isDeleted: p.isDeleted === true,
+      createdAt: p.createdAt || new Date(cre).toISOString(),
+      updatedAt: p.updatedAt || new Date(upd).toISOString(),
+      createdAtMs: cre, updatedAtMs: upd
+    }
+  }
+  function normalizeV3Rule(p) {
+    const now = Date.now()
+    const upd = typeof p.updatedAtMs === 'number' ? p.updatedAtMs : (p.updatedAt ? (Date.parse(p.updatedAt) || now) : now)
+    const cre = typeof p.createdAtMs === 'number' ? p.createdAtMs : (p.createdAt ? (Date.parse(p.createdAt) || now) : now)
+    const rawDay = Number(p.dayOfMonth)
+    const day = Number.isFinite(rawDay) ? Math.min(31, Math.max(1, Math.round(rawDay))) : 1
+    return {
+      _id: typeof p._id === 'string' ? p._id : '',
+      type: p.type === 'income' ? 'income' : 'expense',
+      accountId: typeof p.accountId === 'string' ? p.accountId : '',
+      amountInCents: safeInt(p.amountInCents),
+      note: typeof p.note === 'string' ? p.note : '',
+      dayOfMonth: day,
+      startMonth: typeof p.startMonth === 'string' ? p.startMonth : '',
+      endMonth: (typeof p.endMonth === 'string' && /^\d{4}-\d{2}$/.test(p.endMonth)) ? p.endMonth : null,
+      enabled: p.enabled !== false, isDeleted: p.isDeleted === true,
+      createdAt: p.createdAt || new Date(cre).toISOString(),
+      updatedAt: p.updatedAt || new Date(upd).toISOString(),
+      createdAtMs: cre, updatedAtMs: upd
+    }
+  }
+
+  function validateV3(data) {
+    const errors = []
+    const accounts = Array.isArray(data.accounts) ? data.accounts : []
+    const records = Array.isArray(data.records) ? data.records : []
+    const budgets = Array.isArray(data.budgets) ? data.budgets : []
+    const recurring = Array.isArray(data.recurring) ? data.recurring : []
+    if (!Array.isArray(data.accounts)) errors.push('accounts 必须是数组')
+    if (!Array.isArray(data.records)) errors.push('records 必须是数组')
+    if (!Array.isArray(data.budgets)) errors.push('budgets 必须是数组')
+    if (data.recurring !== undefined && !Array.isArray(data.recurring)) errors.push('recurring 必须是数组')
+    records.forEach(function (r, i) {
+      if (!r || typeof r._id !== 'string' || !r._id) errors.push('records[' + i + '] 缺少 _id')
+      if (r && r.type !== 'income' && r.type !== 'expense') errors.push('records[' + i + '].type 非法')
+      if (r && !Number.isSafeInteger(r.amountInCents)) errors.push('records[' + i + '].amountInCents 非法')
+      if (r && typeof r.date !== 'string') errors.push('records[' + i + '].date 非法')
+      else if (r && !S.isDateStr(r.date)) errors.push('records[' + i + '].date 不是合法日期')
+    })
+    return {
+      valid: errors.length === 0, errors: errors,
+      accounts: accounts.map(normalizeV3Account), records: records.map(normalizeV3Record),
+      budgets: budgets.map(normalizeV3Budget), recurring: recurring.map(normalizeV3Rule)
+    }
+  }
+
+  /** 解析备份文本：v3 → 旧 mama-ledger → 旧「简记」v1；返回 v3 四集合形态 */
+  function parseBackupV3(text) {
+    const raw = String(text == null ? '' : text)
+    if (!raw.trim()) return { ok: false, msg: '没读到内容，请先选择备份文件' }
+    let data
+    try { data = JSON.parse(raw) } catch (e) { return { ok: false, msg: '文本格式不对，请检查备份是否完整' } }
+    if (!isObj(data)) return { ok: false, msg: '这不是简记的备份内容' }
+
+    if (data.schemaVersion === 3) {
+      const v = validateV3(data)
+      if (!v.valid) return { ok: false, msg: v.errors.join('；') }
+      return {
+        ok: true, format: 'v3',
+        accounts: v.accounts, records: v.records, budgets: v.budgets, recurring: v.recurring,
+        settings: isObj(data.settings) ? data.settings : {},
+        goals: Array.isArray(data.goals) ? data.goals : [],
+        msg: '已恢复 ' + v.records.length + ' 笔记录', dropped: 0
+      }
+    }
+
+    if (data.app === 'mama-ledger') {
+      if (!data.months || typeof data.months !== 'object' || Array.isArray(data.months)) {
+        return { ok: false, msg: '备份里没有找到账目数据' }
+      }
+      const records = []
+      let dropped = 0
+      Object.keys(data.months).forEach(function (ym) {
+        if (!S.isMonthKey(ym)) return
+        const list = Array.isArray(data.months[ym]) ? data.months[ym] : []
+        list.forEach(function (r) {
+          const ts = Number(r && r.ts) || Date.now()
+          const rec = {
+            _id: String((r && r.id) || ''), accountId: String((r && r.cat) || ''),
+            type: (r && r.type) === 'income' ? 'income' : 'expense',
+            amountInCents: M.toCents(r && r.amount), note: String((r && r.note) || ''),
+            date: String((r && r.date) || ''), images: (r && r.image) ? [String(r.image)] : [],
+            tags: [], isDeleted: false,
+            createdAt: new Date(ts).toISOString(), updatedAt: new Date(ts).toISOString(),
+            createdAtMs: ts, updatedAtMs: ts
+          }
+          if (rec._id && rec.date && rec.amountInCents > 0) records.push(rec)
+          else dropped++
+        })
+      })
+      return {
+        ok: true, format: 'mama-ledger',
+        accounts: [], records: records, budgets: [], recurring: [],
+        settings: isObj(data.settings) ? data.settings : {},
+        goals: Array.isArray(data.goals) ? data.goals : [],
+        msg: '已恢复 ' + records.length + ' 笔记录' + (dropped ? '（跳过 ' + dropped + ' 条异常数据）' : ''),
+        dropped: dropped
+      }
+    }
+
+    if (data.app === '简记' && Array.isArray(data.records)) {
+      const records = []
+      let drop = 0
+      data.records.forEach(function (r) {
+        const ts = Number(r && r.ts) || Date.now()
+        const rec = {
+          _id: String((r && r.id) || ''), accountId: String((r && r.cat) || ''),
+          type: (r && r.kind) === 'income' ? 'income' : 'expense',
+          amountInCents: safeInt(r && r.amount), note: String((r && r.note) || ''),
+          date: String((r && r.date) || ''), images: (r && r.image) ? [String(r.image)] : [],
+          tags: [], isDeleted: (r && r.deleted) === 1 || (r && r.deleted) === true,
+          createdAt: new Date(ts).toISOString(), updatedAt: new Date(ts).toISOString(),
+          createdAtMs: ts, updatedAtMs: ts
+        }
+        if (rec._id && rec.date) records.push(rec)
+        else drop++
+      })
+      const accounts = (Array.isArray(data.categories) ? data.categories : []).map(function (c) {
+        return normalizeV3Account({
+          _id: c.id, name: c.name, type: c.kind || c.type, icon: c.icon, color: c.color,
+          builtIn: c.custom === 0 || c.custom === false, parentId: null
+        })
+      })
+      return {
+        ok: true, format: 'jianji-v1',
+        accounts: accounts, records: records, budgets: [], recurring: [],
+        settings: isObj(data.settings) ? data.settings : {}, goals: [],
+        msg: '已恢复 ' + records.length + ' 笔记录' + (drop ? '（跳过 ' + drop + ' 条异常数据）' : ''),
+        dropped: drop
+      }
+    }
+
+    return { ok: false, msg: '这不是简记的备份内容（不支持的备份格式）' }
   }
 
   function defaultSettings() {
@@ -542,12 +853,13 @@
       }
 
       _months = {}
+      _trashed = {}
       if (IN_TAURI) {
         try {
-          const rows = await invoke('list_records', { includeDeleted: 0 })
+          const rows = await invoke('list_records', { includeDeleted: 1 })
           for (let i = 0; i < rows.length; i++) {
-            const rec = fromDb(rows[i])
-            if (!rec) continue
+            const rec = fromDbRow(rows[i])
+            if (rec.deleted) { _trashed[rec.id] = rec; continue }
             const ym = D.toMonthKey(rec.date)
             if (!_months[ym]) _months[ym] = []
             _months[ym].push(rec)
@@ -556,6 +868,11 @@
             _months[ym].sort(function (a, b) { return (b.ts || 0) - (a.ts || 0) })
           })
         } catch (e) { _months = {} }
+      }
+      if (IN_TAURI) {
+        try { _accounts = (await invoke('list_accounts')).map(dbRowToAccount) } catch (e) { _accounts = [] }
+        try { _budgets = (await invoke('list_budgets')).map(dbRowToBudget) } catch (e) { _budgets = [] }
+        try { _recurring = (await invoke('list_recurring')).map(dbRowToRule) } catch (e) { _recurring = [] }
       }
     },
 
@@ -604,7 +921,10 @@
         type: type, amount: amount,
         cat: S.cleanCat(r.cat, type),
         note: S.cleanText(r.note, S.LIMITS.NOTE),
-        date: date, ts: S.cleanTs(r.ts, date)
+        date: date, ts: S.cleanTs(r.ts, date),
+        tags: normalizeTags(r.tags),
+        createdAtMs: S.cleanTs(r.createdAtMs, date),
+        updatedAtMs: S.cleanTs(r.updatedAtMs, date)
       }
       const ok = await writeOrWarn(async function () {
         await invoke('save_record', { record: toDb(item) })
@@ -616,9 +936,12 @@
     },
 
     async deleteRecord(ym, id) {
-      const list = (S.isMonthKey(ym) ? (_months[ym] || []) : []).filter(function (r) { return r.id !== id })
+      const old = S.isMonthKey(ym) ? (_months[ym] || []) : []
+      const removed = old.filter(function (r) { return r.id === id })[0]
+      const list = old.filter(function (r) { return r.id !== id })
       const ok = await writeOrWarn(async function () {
         await invoke('trash_record', { id: id, deleted: 1 })
+        if (removed) { removed.deleted = true; _trashed[id] = removed }
         if (_months[ym]) {
           _months[ym] = list
           if (!list.length) delete _months[ym]
@@ -627,18 +950,47 @@
       return ok ? list : S.isMonthKey(ym) ? (_months[ym] || []) : []
     },
 
+    async restoreRecord(id) {
+      const rec = _trashed[id]
+      if (!rec) return false
+      const ok = await writeOrWarn(async function () {
+        await invoke('trash_record', { id: id, deleted: 0 })
+        delete _trashed[id]
+        rec.deleted = false
+        const ym = D.toMonthKey(rec.date)
+        if (!_months[ym]) _months[ym] = []
+        _months[ym].push(rec)
+        _months[ym].sort(function (a, b) { return (b.ts || 0) - (a.ts || 0) })
+      })
+      return ok
+    },
+
+    listTrashed() { return Object.keys(_trashed).map(function (k) { return _trashed[k] }) },
+
+    async purgeTrash() {
+      const ok = await writeOrWarn(async function () {
+        await invoke('purge_trash')
+        _trashed = {}
+      })
+      return ok
+    },
+
     async updateRecord(ym, id, patch) {
       const p = patch && typeof patch === 'object' ? patch : {}
       const list = (S.isMonthKey(ym) ? (_months[ym] || []) : []).map(function (r) {
         if (r.id !== id) return r
         const type = S.cleanType(p.type === undefined ? r.type : p.type)
         const date = S.cleanDate(p.date) || r.date
+        const ts = S.cleanTs(p.ts === undefined ? r.ts : p.ts, date)
         return {
           id: r.id, type: type,
           amount: S.cleanAmount(p.amount === undefined ? r.amount : p.amount),
           cat: S.cleanCat(p.cat === undefined ? r.cat : p.cat, type),
           note: S.cleanText(p.note === undefined ? r.note : p.note, S.LIMITS.NOTE),
-          date: date, ts: S.cleanTs(p.ts === undefined ? r.ts : p.ts, date)
+          date: date, ts: ts,
+          tags: normalizeTags(p.tags === undefined ? r.tags : p.tags),
+          createdAtMs: Number(r.createdAtMs) || ts,
+          updatedAtMs: ts
         }
       })
       if (S.isMonthKey(ym)) _months[ym] = list
@@ -981,28 +1333,150 @@
       }
     },
 
-    /* ---- 备份与恢复（备份格式与小程序完全一致，可跨端互导） ---- */
+    /* ---- v3 集合：分类账户 ---- */
+    listAccounts() { return _accounts.slice() },
+    async saveAccount(a) {
+      const item = {
+        _id: S.cleanId(a && a._id) || uid('c'),
+        name: S.cleanText(a && a.name, 20) || '未分类',
+        type: S.cleanType(a && a.type),
+        icon: S.cleanText(a && a.icon, 4) || '📦',
+        color: typeof (a && a.color) === 'string' ? a.color : '#A79DA2',
+        sortOrder: Number(a && a.sortOrder) || 0,
+        builtIn: !!(a && a.builtIn),
+        isDeleted: !!(a && a.isDeleted),
+        createdAt: (a && a.createdAt) || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        parentId: (a && a.parentId) || null
+      }
+      const ok = await writeOrWarn(async function () {
+        await invoke('save_account', { account: v3AccountToDb(item) })
+        const idx = _accounts.findIndex(function (x) { return x._id === item._id })
+        if (idx >= 0) _accounts[idx] = item; else _accounts.push(item)
+      })
+      return ok ? item : null
+    },
+    async deleteAccount(id) {
+      const ok = await writeOrWarn(async function () {
+        await invoke('delete_account', { id: id })
+        _accounts = _accounts.filter(function (x) { return x._id !== id })
+      })
+      return ok ? _accounts : _accounts.slice()
+    },
+
+    /* ---- v3 集合：预算 ---- */
+    listBudgets() { return _budgets.slice() },
+    async saveBudget(b) {
+      const now = Date.now()
+      const item = {
+        _id: S.cleanId(b && b._id) || uid('b'),
+        month: S.isMonthKey(b && b.month) ? b.month : D.thisMonth(),
+        accountId: typeof (b && b.accountId) === 'string' ? b.accountId : null,
+        amountInCents: Math.max(0, M.toCents(b && b.amountInCents != null ? b.amountInCents : b && b.amount)),
+        isDeleted: !!(b && b.isDeleted),
+        createdAt: (b && b.createdAt) || new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+        createdAtMs: Number(b && b.createdAtMs) || now,
+        updatedAtMs: Number(b && b.updatedAtMs) || now
+      }
+      const ok = await writeOrWarn(async function () {
+        await invoke('save_budget', { budget: v3BudgetToDb(item) })
+        const idx = _budgets.findIndex(function (x) { return x._id === item._id })
+        if (idx >= 0) _budgets[idx] = item; else _budgets.push(item)
+      })
+      return ok ? item : null
+    },
+
+    /* ---- v3 集合：周期记账规则 ---- */
+    listRecurring() { return _recurring.slice() },
+    async saveRecurring(rule) {
+      const now = Date.now()
+      const rawDay = Number(rule && rule.dayOfMonth)
+      const day = Number.isFinite(rawDay) ? Math.min(31, Math.max(1, Math.round(rawDay))) : 1
+      const item = {
+        _id: S.cleanId(rule && rule._id) || uid('rule'),
+        type: S.cleanType(rule && rule.type),
+        accountId: typeof (rule && rule.accountId) === 'string' ? rule.accountId : '',
+        amountInCents: Math.max(0, M.toCents(rule && rule.amountInCents != null ? rule.amountInCents : rule && rule.amount)),
+        note: S.cleanText(rule && rule.note, LIMITS.NOTE),
+        dayOfMonth: day,
+        startMonth: S.isMonthKey(rule && rule.startMonth) ? rule.startMonth : D.thisMonth(),
+        endMonth: (rule && rule.endMonth && /^\d{4}-\d{2}$/.test(rule.endMonth)) ? rule.endMonth : null,
+        enabled: rule && rule.enabled !== false,
+        isDeleted: !!(rule && rule.isDeleted),
+        createdAt: (rule && rule.createdAt) || new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+        createdAtMs: Number(rule && rule.createdAtMs) || now,
+        updatedAtMs: Number(rule && rule.updatedAtMs) || now
+      }
+      const ok = await writeOrWarn(async function () {
+        await invoke('save_recurring', { rule: v3RuleToDb(item) })
+        const idx = _recurring.findIndex(function (x) { return x._id === item._id })
+        if (idx >= 0) _recurring[idx] = item; else _recurring.push(item)
+      })
+      return ok ? item : null
+    },
+
+    /* ---- 备份与恢复：统一 v3，旧格式只读兼容 ---- */
     exportJSON() {
       const keys = store.getMonthKeys()
-      const months = {}
-      for (let i = 0; i < keys.length; i++) months[keys[i]] = store.getRecords(keys[i])
+      const records = []
+      for (let i = 0; i < keys.length; i++) {
+        store.getRecords(keys[i]).forEach(function (r) { records.push(internalToV3(r)) })
+      }
+      Object.keys(_trashed).forEach(function (id) { records.push(internalToV3(_trashed[id])) })
       return JSON.stringify({
-        app: 'mama-ledger',
-        version: 1,
+        schemaVersion: 3,
         exportedAt: new Date().toISOString(),
+        accounts: _accounts,
+        records: records,
+        budgets: _budgets,
+        recurring: _recurring,
         settings: store.getSettings(),
-        goals: store.getGoals(),
-        months: months
+        goals: store.getGoals()
       })
     },
 
     async importJSON(text) {
-      const r = S.parseBackup(text, uid)
+      const r = parseBackupV3(text)
       if (!r.ok) return r
-      const keys = Object.keys(r.months)
-      for (let i = 0; i < keys.length; i++) {
-        await store.saveRecords(keys[i], r.months[keys[i]])
+      /* 先校验后原子写：任一写入失败整体回滚到导入前快照 */
+      const backup = {
+        records: store.getAllRecords(36).concat(Object.keys(_trashed).map(function (k) { return _trashed[k] })),
+        accounts: _accounts.slice(), budgets: _budgets.slice(), recurring: _recurring.slice()
       }
+      try {
+        for (let i = 0; i < r.records.length; i++) {
+          await invoke('save_record', { record: v3RecordToDb(r.records[i]) })
+        }
+        for (let i = 0; i < r.accounts.length; i++) {
+          await invoke('save_account', { account: v3AccountToDb(r.accounts[i]) })
+        }
+        for (let i = 0; i < r.budgets.length; i++) {
+          await invoke('save_budget', { budget: v3BudgetToDb(r.budgets[i]) })
+        }
+        for (let i = 0; i < r.recurring.length; i++) {
+          await invoke('save_recurring', { rule: v3RuleToDb(r.recurring[i]) })
+        }
+      } catch (e) {
+        /* 回滚：按快照逐条写回 */
+        for (let i = 0; i < backup.records.length; i++) {
+          try { await invoke('save_record', { record: toDb(backup.records[i]) }) } catch (ignore) {}
+        }
+        for (let i = 0; i < backup.accounts.length; i++) {
+          try { await invoke('save_account', { account: v3AccountToDb(backup.accounts[i]) }) } catch (ignore) {}
+        }
+        for (let i = 0; i < backup.budgets.length; i++) {
+          try { await invoke('save_budget', { budget: v3BudgetToDb(backup.budgets[i]) }) } catch (ignore) {}
+        }
+        for (let i = 0; i < backup.recurring.length; i++) {
+          try { await invoke('save_recurring', { rule: v3RuleToDb(backup.recurring[i]) }) } catch (ignore) {}
+        }
+        return { ok: false, msg: '写入失败，已回滚：' + (e && e.message || e) }
+      }
+      /* 重置内存态并重新载入 */
+      _months = {}; _trashed = {}; _accounts = []; _budgets = []; _recurring = []
+      await store.init()
       if (r.settings && Object.keys(r.settings).length) await store.saveSettings(r.settings)
       if (r.goals.length) await store.saveGoals(store.getGoals().concat(r.goals))
       return { ok: true, msg: r.msg, dropped: r.dropped }
@@ -1021,6 +1495,10 @@
         try { await invoke('purge_trash') } catch (e) { /* 同上 */ }
       }
       _months = {}
+      _trashed = {}
+      _accounts = []
+      _budgets = []
+      _recurring = []
       _settings = defaultSettings()
       _goals = []
       await KV.remove(K_SETTINGS)
@@ -1106,5 +1584,9 @@
     }
   }
 
-  global.JJ = { M, D, C, S, store, IN_TAURI, invoke, uid }
+  global.JJ = {
+    M, D, C, S, store, IN_TAURI, invoke, uid,
+    normalizeTags, parseBackupV3, internalToV3, v3RecordToDb, v3AccountToDb,
+    normalizeV3Account, normalizeV3Record, normalizeV3Budget, normalizeV3Rule
+  }
 })(window)
