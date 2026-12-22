@@ -1265,3 +1265,91 @@ body {
 .ir-cat { width: calc(88 * var(--rpx)); color: var(--ink-2); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ir-merchant { flex: 1; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ir-amt { font-weight: 600; flex-shrink: 0; }
+
+/* ===================== P4 主题 token（对齐小程序 theme.wxss） ===================== */
+/* 深色默认：与小程序 page 基准一致，复用上面 body 内既有局部变量。 */
+:root {
+  /* 动效时长（规范值，单位 ms） */
+  --dur-micro: 140ms;
+  --dur-short: 220ms;
+  --dur-page-enter: 320ms;
+  --dur-medium: 360ms;
+  --dur-long: 480ms;
+  /* 缓动（规范曲线） */
+  --ease-standard: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-emphasis: cubic-bezier(0.34, 1.56, 0.64, 1);
+  /* 按压反馈 */
+  --scale-press: 0.96;
+  --scale-press-soft: 0.975;
+  --opacity-pressed: 0.86;
+}
+
+/* 浅色完整语义变量集：覆盖深色局部变量，页面其余规则引用同一组变量名。 */
+body.mode-light {
+  --bg: #fbf9ff;
+  --bg-2: #eee8fa;
+  --card: #ffffff;
+  --line: rgba(31, 26, 51, .11);
+  --line-2: rgba(31, 26, 51, .18);
+  --pink: #5b49b8;
+  --pink-deep: #6f60c0;
+  --pink-soft: rgba(91, 73, 184, .12);
+  --pink-mist: rgba(91, 73, 184, .08);
+  --accent-solid: #5b49b8;
+  --lilac: #6f60c0;
+  --lilac-deep: #4a3a9e;
+  --lilac-soft: rgba(111, 96, 192, .12);
+  --mint: #0b7f62;
+  --mint-soft: rgba(11, 127, 98, .12);
+  --mint-solid: #0b7f62;
+  --amber: #a86206;
+  --amber-soft: rgba(168, 98, 6, .12);
+  --amber-solid: #a86206;
+  --danger: #c83252;
+  --danger-soft: rgba(200, 50, 82, .12);
+  --danger-solid: #c83252;
+  --ink: #1b1630;
+  --ink-2: #48405f;
+  --ink-3: #5f5878;
+  --nav-ink: #1b1630;
+  --nav-ink-2: #48405f;
+  --nav-pill: rgba(31, 26, 51, .08);
+  --glass: rgba(250, 247, 255, .92);
+  --glass-edge: rgba(31, 26, 51, .14);
+  --glass-fill: rgba(255, 255, 255, .76);
+  --glass-fill-strong: rgba(250, 247, 255, .94);
+  --glass-stroke: rgba(31, 26, 51, .10);
+  --glass-inner: rgba(31, 26, 51, .06);
+  --sb-thumb: rgba(31, 26, 51, .22);
+  --sb-thumb-hover: rgba(31, 26, 51, .4);
+  color-scheme: light;
+  background-color: #fbf9ff;
+  background-image:
+    radial-gradient(42% 38% at 12% 6%, rgba(139, 123, 232, .16), transparent 70%),
+    radial-gradient(38% 34% at 88% 10%, rgba(109, 91, 208, .12), transparent 72%),
+    linear-gradient(180deg, #fbf9ff 0%, #e9e3f7 100%);
+}
+
+/* 按压反馈：仅 transform / opacity，背景与边框用短缓动。 */
+.cell, .cat-row, .imp-row, .q-add, .th-item, .seg-a, .lg-sort, .lg-range, .cat-add, .trash-restore, .nav-item {
+  transition:
+    transform var(--dur-micro) var(--ease-standard),
+    opacity var(--dur-micro) var(--ease-standard),
+    background-color var(--dur-short) var(--ease-standard),
+    border-color var(--dur-short) var(--ease-standard);
+}
+.cell:active, .cat-row:active, .imp-row:active, .q-add:active, .th-item:active, .seg-a:active, .lg-sort:active, .lg-range:active, .cat-add:active, .trash-restore:active, .nav-item:active {
+  transform: scale(var(--scale-press-soft));
+  opacity: var(--opacity-pressed);
+}
+
+/* 动效降级：尊重系统「减少动态效果」，时长压到 1ms，禁用滚动平滑。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

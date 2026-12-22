@@ -1083,14 +1083,21 @@
       return ['dark', 'light', 'system'].indexOf(a) >= 0 ? a : 'dark'
     },
     systemIsDark() {
-      return true
+      return typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : true
     },
     isDark() {
-      return true
+      const a = store.getAppearance()
+      if (a === 'dark') return true
+      if (a === 'light') return false
+      return store.systemIsDark()
     },
-    modeClass() { return 'mode-dark' },
+    modeClass() { return store.isDark() ? 'mode-dark' : 'mode-light' },
     appearanceList() {
-      return [{ key: 'dark', name: '深色（固定）' }]
+      return [
+        { key: 'dark', name: '深色（固定）' },
+        { key: 'light', name: '浅色（固定）' },
+        { key: 'system', name: '跟随系统' }
+      ]
     },
 
     /* ---- 攒钱目标 ---- */

@@ -80,10 +80,10 @@
   /* ================= 外观（主题 + 深浅模式） ================= */
   function applyAppearance() {
     document.body.className = store.themeClass()
-    document.body.classList.add('mode-dark')
+    document.body.classList.add(store.modeClass())
     try {
       if (IN_TAURI && window.__TAURI__ && window.__TAURI__.window) {
-        const p = window.__TAURI__.window.getCurrentWindow().setTheme('dark')
+        const p = window.__TAURI__.window.getCurrentWindow().setTheme(store.isDark() ? 'dark' : 'light')
         if (p && p.catch) p.catch(function () { })
       }
     } catch (e) { /* 非 Tauri 环境忽略 */ }
@@ -1105,12 +1105,15 @@
      ========================================================================= */
   function renderSettings() {
     const s = store.getSettings()
+    const curAppearance = store.getAppearance()
     $('set-appearance').innerHTML = store.appearanceList().map(a =>
-      '<button class="seg-a ' + (a.key === 'dark' ? 'on' : '') + '" data-v="' + a.key + '">' + (a.key === 'dark' ? '深色（固定）' : a.name) + '</button>'
+      '<button class="seg-a ' + (a.key === curAppearance ? 'on' : '') + '" data-v="' + a.key + '">' + a.name + '</button>'
     ).join('')
     $('set-appearance').querySelectorAll('.seg-a').forEach(b => {
       b.onclick = async () => {
-        toast('外观已固定为深色')
+        await store.setAppearance(b.dataset.v)
+        applyAppearance()
+        renderSettings()
       }
     })
     const themes = store.themeList()
