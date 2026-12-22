@@ -357,6 +357,8 @@
       if (typeof s.nickname === 'string') out.nickname = S.cleanText(s.nickname, 12)
       if (typeof s.theme === 'string' && /^[a-z]{2,12}$/.test(s.theme)) out.theme = s.theme
       if (['dark', 'light', 'system'].indexOf(s.appearance) >= 0) out.appearance = s.appearance
+      if (s.remind_daily_enabled === true || s.remind_daily_enabled === '1') out.remind_daily_enabled = true
+      if (typeof s.remind_daily_time === 'string' && /^\d{2}:\d{2}$/.test(s.remind_daily_time)) out.remind_daily_time = s.remind_daily_time
       if (Array.isArray(s.customQuick)) {
         out.customQuick = s.customQuick.slice(0, LIMITS.CUSTOM_QUICK).map(function (it) {
           if (!it || typeof it !== 'object') return null
@@ -1013,6 +1015,20 @@
       const ok = await writeOrWarn(async function () { await KV.set(K_SETTINGS, merged) })
       if (ok) _settings = merged
       return merged
+    },
+    getRemindSettings() {
+      const s = store.getSettings()
+      return {
+        enabled: s.remind_daily_enabled === true || s.remind_daily_enabled === '1',
+        time: typeof s.remind_daily_time === 'string' && /^\d{2}:\d{2}$/.test(s.remind_daily_time) ? s.remind_daily_time : '21:00'
+      }
+    },
+    async saveRemindSettings(p) {
+      const s = store.getSettings()
+      s.remind_daily_enabled = !!(p && p.enabled)
+      s.remind_daily_time = typeof (p && p.time) === 'string' && /^\d{2}:\d{2}$/.test(p.time) ? p.time : '21:00'
+      const merged = await store.saveSettings(s)
+      return !!lastWriteOk() && merged.remind_daily_enabled === s.remind_daily_enabled
     },
     getCustomQuick() {
       const s = store.getSettings()

@@ -116,6 +116,17 @@
     else if (page === 'goal') renderGoal()
     else if (page === 'me') renderMe()
     else if (page === 'settings') renderSettings()
+    else if (page === 'ledger' && window.Ledger) window.Ledger.renderLedger()
+    else if (page === 'cats' && window.Ledger) window.Ledger.renderCats()
+    else if (page === 'trash' && window.Ledger) window.Ledger.renderTrash()
+  }
+
+  /* 暴露给独立页面模块（js/ledger.js）复用，避免重复实现 */
+  window.App = {
+    $, esc, toast, askConfirm, store, M, D, C, goto,
+    refresh: () => render(curPage),
+    currentPage: () => curPage,
+    openAddEdit, delRecordFlow, iconImg
   }
 
   /* =========================================================================

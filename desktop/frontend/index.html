@@ -219,12 +219,110 @@
             <span class="c-v" id="me-goaltext"></span>
             <span class="c-go">›</span>
           </button>
+          <button class="cell" data-goto="ledger">
+            <span class="c-ico">📒</span>
+            <span class="c-t">明细账单</span>
+            <span class="c-v">按月分组 · 搜索筛选</span>
+            <span class="c-go">›</span>
+          </button>
+          <button class="cell" data-goto="cats">
+            <span class="c-ico">🗂</span>
+            <span class="c-t">分类管理</span>
+            <span class="c-v">自定义分类增删改</span>
+            <span class="c-go">›</span>
+          </button>
+          <button class="cell" data-goto="trash">
+            <span class="c-ico">🗑</span>
+            <span class="c-t">回收站</span>
+            <span class="c-v" id="me-trashtext"></span>
+            <span class="c-go">›</span>
+          </button>
+          <button class="cell" id="me-csv">
+            <span class="c-ico">📤</span>
+            <span class="c-t">导出 CSV</span>
+            <span class="c-v">日期 · 类型 · 分类 · 金额 · 备注</span>
+            <span class="c-go">›</span>
+          </button>
           <button class="cell" data-goto="settings">
             <span class="c-ico">⚙️</span>
             <span class="c-t">设置</span>
             <span class="c-v">外观 · 主题 · 数据</span>
             <span class="c-go">›</span>
           </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 明细账单 ================= -->
+    <section class="page" id="page-ledger" hidden>
+      <div class="month-bar">
+        <button class="mb-btn" id="lg-prev">‹</button>
+        <div class="mb-txt" id="lg-monthlabel"></div>
+        <button class="mb-btn" id="lg-next">›</button>
+      </div>
+
+      <div class="wrap">
+        <div class="card lg-filter">
+          <div class="lg-search">
+            <input class="lg-search-in" id="lg-keyword" type="search" placeholder="搜备注、分类、标签…" maxlength="30" />
+          </div>
+          <div class="lg-filter-row">
+            <div class="seg-appear" id="lg-type">
+              <button class="seg-a on" data-t="all">全部</button>
+              <button class="seg-a" data-t="expense">支出</button>
+              <button class="seg-a" data-t="income">收入</button>
+            </div>
+            <select class="lg-sort" id="lg-sort">
+              <option value="date-desc">日期最新</option>
+              <option value="date-asc">日期最早</option>
+              <option value="amount-desc">金额从高到低</option>
+              <option value="amount-asc">金额从低到高</option>
+            </select>
+          </div>
+          <div class="lg-filter-row">
+            <input class="lg-range" id="lg-min" type="text" inputmode="decimal" placeholder="金额下限" />
+            <span class="lg-range-dash">—</span>
+            <input class="lg-range" id="lg-max" type="text" inputmode="decimal" placeholder="金额上限" />
+          </div>
+          <div class="lg-summary" id="lg-summary"></div>
+        </div>
+      </div>
+
+      <div class="wrap" id="lg-list"></div>
+    </section>
+
+    <!-- ================= 分类管理 ================= -->
+    <section class="page" id="page-cats" hidden>
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between">
+            <span class="card-title">支出分类</span>
+            <button class="cat-add" id="cat-add-expense">＋ 新建</button>
+          </div>
+          <div id="cat-list-expense"></div>
+        </div>
+      </div>
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between">
+            <span class="card-title">收入分类</span>
+            <button class="cat-add" id="cat-add-income">＋ 新建</button>
+          </div>
+          <div id="cat-list-income"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 回收站 ================= -->
+    <section class="page" id="page-trash" hidden>
+      <div class="wrap">
+        <div class="card">
+          <div class="row-between">
+            <span class="card-title">回收站</span>
+            <button class="cat-add danger" id="trash-clear">清空回收站</button>
+          </div>
+          <div class="sub">删除的记录会留在这儿，恢复就回到原来的月份；清空后不可恢复。</div>
+          <div id="trash-list"></div>
         </div>
       </div>
     </section>
@@ -268,6 +366,20 @@
                 <span class="c-ico">🎯</span><span class="c-t">预算设置</span>
                 <span class="c-v" id="set-budgettext"></span><span class="c-go">›</span>
               </button>
+              <div class="cell no-tap">
+                <span class="c-ico">⏰</span>
+                <span class="c-t">每日记账提醒</span>
+                <span class="c-v" id="set-remindtext"></span>
+                <label class="switch">
+                  <input type="checkbox" id="set-remindon" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="cell remind-time" id="remind-timecell" hidden>
+                <span class="c-ico">🕘</span>
+                <span class="c-t">提醒时间</span>
+                <input type="time" class="remind-time-in" id="set-remindtime" value="21:00" />
+              </div>
             </div>
           </section>
 
@@ -472,6 +584,26 @@
     </div>
   </div>
 
+  <!-- ============ 分类编辑 sheet ============ -->
+  <div class="sheet" id="cat-sheet" hidden>
+    <div class="sheet-head">
+      <button class="sh-cancel" id="cat-cancel">取消</button>
+      <span class="sh-title" id="cat-edit-title">新分类</span>
+      <button class="sh-ok" id="cat-save">保存</button>
+    </div>
+    <div class="sheet-body">
+      <div class="fl">
+        <span class="fl-k">分类名</span>
+        <input class="fl-in" id="cat-edit-name" maxlength="20" placeholder="比如：早餐" />
+      </div>
+      <div class="fl">
+        <span class="fl-k">图标</span>
+        <div class="emoji-row" id="cat-edit-emoji"></div>
+      </div>
+      <button class="sheet-del" id="cat-edit-del" hidden>删除这个分类</button>
+    </div>
+  </div>
+
   <!-- ============ Toast ============ -->
   <div class="toast" id="toast"></div>
 
@@ -489,5 +621,6 @@
 
   <script src="js/mp-core.js"></script>
   <script src="app.js"></script>
+  <script src="js/ledger.js"></script>
 </body>
 </html>
