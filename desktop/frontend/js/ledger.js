@@ -346,10 +346,132 @@
     }
   }
 
+  /* ================= 账单导入 ================= */
+
+  const impState = { rows: [], sourceLabel: '' }
+
+  function buildImportCtx() {
+    const existingTxnIds = new Set()
+    const existingBuckets = new Map()
+    store.getAllRecords().forEach(function (r) {
+      const key = JJImport.bucketKey({
+        date: r.date,
+        amountCentsOriginal: M.toCents(r.amount),
+        merchant: r.note,
+        categoryId: r.cat
+      })
+      existingBuckets.set(key, (existingBuckets.get(key) || 0) + 1)
+    })
+    return { existingTxnIds: existingTxnIds, existingBuckets: existingBuckets }
+  }
+
+  function failText(code) {
+    const map = {
+      HEADER_UNRECOGNIZED: '没能识别表头，支持微信标准 11 列、灵活模板与支付宝账单',
+      PARSE_ABORTED: '账单内容解析失败',
+      EXCEL_PARSE_FAILED: '表格解析失败，文件可能损坏或不是有效的 xlsx/xls',
+      PDF_PARSE_FAILED: 'PDF 解析失败',
+      PDF_HEADER_UNRECOGNIZED: 'PDF 不是可识别的微信交易明细证明',
+      FILE_TOO_LARGE: '文件超过 8MB',
+      NO_FILE: '文件为空',
+      UNSUPPORTED_FILE_TYPE: '文件类型不支持',
+      UNSUPPORTED_ZIP: '压缩包不支持，请使用 csv/xlsx/xls/pdf'
+    }
+    return map[code] || '账单未能识别'
+  }
+
+  function renderImpRows(rows) {
+    App.$('imp-rows').innerHTML = rows.map(function (c) {
+      const cat = C.getCat(c.categoryId)
+      const dir = c.direction === 'income' ? '收入' : '支出'
+      const amt = (c.direction === 'income' ? '+' : '-') + M.fmt(M.toYuan(c.amountInCents))
+      return '<div class="imp-row">' +
+        '<span class="ir-date">' + App.esc(c.date) + '</span>' +
+        '<span class="ir-dir ' + (c.direction === 'income' ? 'in' : 'out') + '">' + dir + '</span>' +
+        '<span class="ir-cat">' + App.esc(cat.name) + '</span>' +
+        '<span class="ir-merchant">' + App.esc(c.merchant) + '</span>' +
+        '<span class="ir-amt">' + App.esc(amt) + '</span>' +
+      '</div>'
+    }).join('')
+  }
+
+  async function handleImportFile(file) {
+    if (!file) return
+    const JJ = window.JJImport
+    if (!JJ) { App.toast('解析器未就绪'); return }
+    let out
+    try {
+      const buf = await file.arrayBuffer()
+      const bytes = new Uint8Array(buf)
+      const ext = JJ.getBillFileExtension(file.name)
+      if (ext === 'csv') {
+        out = JJ.previewCsvText(JJ.decodeCsvBytes(bytes), buildImportCtx(), false)
+      } else {
+        out = JJ.previewBillBytes(file.name, bytes, buildImportCtx())
+      }
+    } catch (e) {
+      App.$('imp-ok').hidden = true
+      App.$('imp-summary').textContent = failText('PARSE_ABORTED')
+      App.$('imp-rows').innerHTML = ''
+      App.$('imp-sheet').hidden = false
+      return
+    }
+    if (!out.ok) {
+      App.$('imp-ok').hidden = true
+      App.$('imp-summary').textContent = failText(out.code || '')
+      App.$('imp-rows').innerHTML = ''
+      App.$('imp-sheet').hidden = false
+      return
+    }
+    const p = out.preview
+    impState.rows = p.rows
+    impState.sourceLabel = out.sourceLabel || '账单'
+    App.$('imp-summary').textContent = impState.sourceLabel + ' · 待导入 ' + p.added + ' 笔 · 已跳过 ' + (p.skippedByTxnId + p.skippedByCount)
+    App.$('imp-ok').hidden = p.added === 0
+    renderImpRows(p.rows)
+    App.$('imp-sheet').hidden = false
+  }
+
+  async function confirmImport() {
+    const rows = impState.rows
+    if (!rows.length) return
+    const added = []
+    try {
+      for (let i = 0; i < rows.length; i++) {
+        const c = rows[i]
+        const rec = await store.addRecord({
+          type: c.direction,
+          amount: M.toYuan(c.amountInCents),
+          cat: c.categoryId,
+          note: c.merchant,
+          date: c.date,
+          tags: []
+        })
+        if (!rec) throw new Error('第 ' + (i + 1) + ' 笔写入失败')
+        added.push(rec)
+      }
+      App.toast('已导入 ' + added.length + ' 笔')
+    } catch (e) {
+      for (let j = 0; j < added.length; j++) {
+        await store.deleteRecord(D.toMonthKey(added[j].date), added[j].id)
+      }
+      App.toast('导入失败，已回滚：' + (e.message || e))
+    }
+    App.$('imp-sheet').hidden = true
+    App.refresh()
+  }
+
   /* ================= 启动绑定 ================= */
 
   function init() {
     App.$('me-csv').onclick = exportCSV
+    App.$('set-import').onclick = function () { App.$('import-file').click() }
+    App.$('imp-cancel').onclick = function () { App.$('imp-sheet').hidden = true }
+    App.$('imp-ok').onclick = confirmImport
+    App.$('import-file').onchange = function () {
+      handleImportFile(this.files && this.files[0])
+      this.value = ''
+    }
     App.$('cat-save').onclick = saveCatEdit
     App.$('cat-cancel').onclick = closeCatEdit
     App.$('cat-edit-del').onclick = function () {

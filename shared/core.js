@@ -514,6 +514,77 @@ function parseBackup(text) {
   return { ok: false, msg: '这不是简记的备份内容（不支持的备份格式）' }
 }
 
+// ---------- 周期记账物化（recurring.service.ts 同口径，纯函数版） ----------
+
+function daysInMonth(y, m) { return new Date(y, m, 0).getDate() }
+
+function shiftMonth(month, delta) {
+  var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7))
+  var d = new Date(y, m - 1 + delta, 1)
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+}
+
+/**
+ * 算出截止 todayISO 还缺哪些周期记录。
+ * rules: v3 RecurringRule[]；existingIds: 已有记录 _id 集合。
+ * 返回待建记录数组（id = rec-rc-<ruleId>-<month>）；开始月在未来、规则停用/删除的不产生。
+ */
+function materializeDueRecurring(rules, existingIds, todayISO) {
+  var todayMonth = String(todayISO || '').slice(0, 7)
+  var out = []
+  ;(rules || []).forEach(function (rule) {
+    if (!rule.enabled || rule.isDeleted) return
+    if (!/^\d{4}-\d{2}$/.test(rule.startMonth) || rule.startMonth > todayMonth) return
+    if (rule.endMonth && rule.endMonth < rule.startMonth) return
+    var month = rule.startMonth
+    var seen = new Set(existingIds || [])
+    while (month <= todayMonth) {
+      if (rule.endMonth && month > rule.endMonth) break
+      var recordId = 'rec-rc-' + rule._id + '-' + month
+      if (seen.has(recordId)) { month = shiftMonth(month, 1); continue }
+      var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7))
+      var day = Math.min(rule.dayOfMonth, daysInMonth(y, m))
+      var date = month + '-' + String(day).padStart(2, '0')
+      if (date > todayISO) break
+      var now = Date.now()
+      seen.add(recordId)
+      out.push({
+        _id: recordId, accountId: rule.accountId, type: rule.type,
+        amountInCents: rule.amountInCents, note: rule.note, date: date, images: [],
+        tags: [], isDeleted: false, createdAt: new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(), createdAtMs: now, updatedAtMs: now
+      })
+      month = shiftMonth(month, 1)
+    }
+  })
+  return out
+}
+
+/** 年度报表：收支、结余、储蓄率、月度序列、分类排行（records 为 v3 记录） */
+function annualReport(records, year) {
+  var list = (records || []).filter(function (r) { return !r.isDeleted && String(r.date || '').slice(0, 4) === String(year) })
+  var expense = list.filter(function (r) { return r.type === 'expense' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+  var income = list.filter(function (r) { return r.type === 'income' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+  var months = []
+  for (var m = 1; m <= 12; m++) {
+    var key = year + '-' + String(m).padStart(2, '0')
+    var inM = list.filter(function (r) { return r.date.slice(0, 7) === key })
+    months.push({
+      month: key,
+      expense: inM.filter(function (r) { return r.type === 'expense' }).reduce(function (s, r) { return s + r.amountInCents }, 0),
+      income: inM.filter(function (r) { return r.type === 'income' }).reduce(function (s, r) { return s + r.amountInCents }, 0)
+    })
+  }
+  var byCat = {}
+  list.filter(function (r) { return r.type === 'expense' }).forEach(function (r) {
+    byCat[r.accountId] = (byCat[r.accountId] || 0) + r.amountInCents
+  })
+  var topCats = Object.keys(byCat).map(function (id) { return { accountId: id, amountInCents: byCat[id] } })
+    .sort(function (a, b) { return b.amountInCents - a.amountInCents })
+  var savingsRate = income > 0 ? Math.round((income - expense) / income * 100) : 0
+  return { year: String(year), income: income, expense: expense, balance: income - expense, savingsRate: savingsRate, months: months, topCats: topCats }
+}
+
 module.exports = {
   toCents, toYuan, sumYuan, fmt,
   monthKey, yearKey, inRange,
@@ -522,6 +593,7 @@ module.exports = {
   // v3
   V3_SCHEMA_VERSION,
   normalizeTags, collectHistoryTags,
+  daysInMonth, shiftMonth, materializeDueRecurring, annualReport,
   normalizeAccount, normalizeRecord, normalizeBudget, normalizeRecurringRule,
   validateBackupV3, buildBackupV3, parseBackup,
   legacyRecordToV3, rustRecordToV3, legacyCategoryToV3

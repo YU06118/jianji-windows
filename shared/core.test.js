@@ -157,6 +157,48 @@ t('标签清洗：去空去重截断到 8 字、最多 5 个', () => {
     ['咖啡', '工作日', '一二三四五六七八', 'a', 'b'])
 })
 
+console.log('=== 周期记账物化与年度报表 ===')
+const todayIso = new Date().toISOString().slice(0, 10)
+const thisMonth = todayIso.slice(0, 7)
+const rules = [{
+  _id: 'rule-1', type: 'expense', accountId: 'food', amountInCents: 150000,
+  note: '房租', dayOfMonth: 5, startMonth: thisMonth, endMonth: null,
+  enabled: true, isDeleted: false
+}]
+
+t('本月开始的规则：今天已过记账日则物化一条', () => {
+  const created = core.materializeDueRecurring(rules, [], todayIso)
+  const day = Math.min(5, core.daysInMonth(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5, 7))))
+  const expectDate = thisMonth + '-' + String(day).padStart(2, '0')
+  if (expectDate <= todayIso) {
+    assert.strictEqual(created.length, 1)
+    assert.strictEqual(created[0].date, expectDate)
+    assert.strictEqual(created[0].amountInCents, 150000)
+  } else {
+    assert.strictEqual(created.length, 0)
+  }
+})
+
+t('未来开始的规则不产生记录', () => {
+  const future = [{ ...rules[0], startMonth: '2027-01' }]
+  assert.strictEqual(core.materializeDueRecurring(future, [], todayIso).length, 0)
+})
+
+t('已有记录 id 被跳过，不重复物化', () => {
+  const created = core.materializeDueRecurring(rules, ['rec-rc-rule-1-' + thisMonth], todayIso)
+  assert.strictEqual(created.length, 0)
+})
+
+t('年度报表：收支、结余、储蓄率与分类排行', () => {
+  const rep = core.annualReport(parsed.records, Number(thisMonth.slice(0, 4)))
+  assert.strictEqual(rep.expense, 2800)
+  assert.strictEqual(rep.income, 500000)
+  assert.strictEqual(rep.balance, 497200)
+  assert.strictEqual(rep.savingsRate, 99)
+  assert.ok(rep.topCats.length >= 1)
+  assert.strictEqual(rep.topCats[0].accountId, 'acc-test-coffee')
+})
+
 console.log('\n==============================================')
 console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项')
 console.log('==============================================')

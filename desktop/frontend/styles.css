@@ -1254,3 +1254,14 @@ body {
 .switch input:checked + .switch-track::after { transform: translateX(calc(32 * var(--rpx))); }
 
 .trash-restore { background: var(--pink-soft); color: var(--pink-deep); border: none; border-radius: var(--r-ctrl); padding: calc(14 * var(--rpx)) calc(24 * var(--rpx)); font-size: var(--fs-footnote); flex-shrink: 0; }
+
+/* ===================== P3 账单导入预览 ===================== */
+.imp-summary { font-size: var(--fs-footnote); color: var(--ink-2); padding: var(--sp-1) 0 var(--sp-2); }
+.imp-row { display: flex; align-items: center; gap: var(--sp-2); padding: calc(20 * var(--rpx)) 0; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
+.imp-row:last-child { border-bottom: none; }
+.ir-date { width: calc(150 * var(--rpx)); color: var(--ink-2); flex-shrink: 0; }
+.ir-dir { width: calc(56 * var(--rpx)); flex-shrink: 0; }
+.ir-dir.in { color: var(--mint); }
+.ir-cat { width: calc(88 * var(--rpx)); color: var(--ink-2); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-merchant { flex: 1; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-amt { font-weight: 600; flex-shrink: 0; }

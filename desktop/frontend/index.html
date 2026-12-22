@@ -400,6 +400,10 @@
                   <span class="c-ico">📥</span><span class="c-t">恢复数据</span>
                   <span class="c-sub">粘贴备份文本</span><span class="c-go">›</span>
                 </button>
+                <button class="cell" id="set-import">
+                  <span class="c-ico">🧾</span><span class="c-t">导入账单</span>
+                  <span class="c-sub">csv / xlsx / xls / pdf</span><span class="c-go">›</span>
+                </button>
               </div>
             </div>
           </section>
@@ -584,6 +588,21 @@
     </div>
   </div>
 
+  <!-- ============ 账单导入预览 sheet ============ -->
+  <div class="sheet" id="imp-sheet" hidden>
+    <div class="sheet-head">
+      <button class="sh-cancel" id="imp-cancel">取消</button>
+      <span class="sh-title">导入账单</span>
+      <button class="sh-ok" id="imp-ok" hidden>确认导入</button>
+    </div>
+    <div class="sheet-body">
+      <div class="cq-tip">支持 csv / xlsx / xls / pdf，自动识别表头；先预览，确认后才写入</div>
+      <div class="imp-summary" id="imp-summary"></div>
+      <div class="imp-rows" id="imp-rows"></div>
+    </div>
+  </div>
+  <input type="file" id="import-file" accept=".csv,.xlsx,.xls,.pdf" hidden />
+
   <!-- ============ 分类编辑 sheet ============ -->
   <div class="sheet" id="cat-sheet" hidden>
     <div class="sheet-head">
@@ -619,6 +638,7 @@
     </div>
   </div>
 
+  <script type="module" src="js/imports/entry.js"></script>
   <script src="js/mp-core.js"></script>
   <script src="app.js"></script>
   <script src="js/ledger.js"></script>
